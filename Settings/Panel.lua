@@ -2037,6 +2037,7 @@ local GAME_ICONS = {
     mm = "INV_Misc_Map_01", qt = 8197102,
     ch = "INV_Misc_Note_06", dm = "INV_Misc_Ribbon_01", tt = "INV_Misc_Spyglass_02", rm = "INV_Misc_Orb_05", qol = "INV_Drink_04",
     bl = "INV_Misc_Bag_08",   -- Bags & Looting
+    cc = "Spell_Holy_HolyGuidance",   -- Click Casting
     br = "Ability_Warrior_BattleShout",   -- Buff Reminders, its own page: a shout for the buffs you lack
     np = "Ability_Hunter_SniperShot",   -- Nameplates: Hunter's Mark, a target in the crosshairs
     cdm = "Spell_Nature_TimeStop",   -- Cooldown Manager, its own page

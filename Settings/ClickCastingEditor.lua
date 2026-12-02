@@ -2,6 +2,7 @@ local _, ns = ...
 local L = ns.L
 local S = ns.Settings
 local Panel = ns.SettingsPanel
+local CATEGORY_ICON = S.modules.cc.navIcon
 
 local mouseButtons = {
     { button = "1", key = "Left", label = L["Left Click"] },
@@ -195,6 +196,36 @@ local function DropCursorSpell(host, cell)
     RefreshEditor(host)
 end
 
+local function SpellTooltip(owner, group, choice)
+    if not group then return end
+    choice = choice or group.defaultChoice
+    local spellID = choice and choice.value
+    if type(spellID) ~= "number" then
+        for _, candidate in ipairs(group.choices) do
+            if type(candidate.value) == "number" then
+                spellID = candidate.value
+                break
+            end
+        end
+    end
+    if type(spellID) ~= "number" then return end
+
+    ns.OwnGameTooltip(owner, "ANCHOR_RIGHT")
+    GameTooltip:SetSpellByID(spellID)
+    local subtext = C_Spell.GetSpellSubtext(spellID)
+    local right = _G.GameTooltipTextRight1
+    -- Forever leaves ranks out of SetSpellByID's tooltip.
+    if right and type(subtext) == "string" and subtext:find("%d") then
+        right:SetText(subtext)
+        right:SetTextColor(0.5, 0.5, 0.5)
+        right:Show()
+    end
+    if choice and choice.highestRank then
+        GameTooltip:AddLine(L["Highest Rank"], 1, 0.82, 0)
+    end
+    GameTooltip:Show()
+end
+
 local function CreateSpellButton(host)
     local button = Panel.Plate(host.spellPanel, "GameFontHighlightSmall")
     button:SetSize(SPELL_BUTTON_H, SPELL_BUTTON_H)
@@ -205,9 +236,7 @@ local function CreateSpellButton(host)
     button.Text:Hide()
     button:SetScript("OnEnter", function(self)
         if not self.group then return end
-        GameTooltip:SetOwner(self, "ANCHOR_RIGHT")
-        GameTooltip:SetText(self.group.name)
-        GameTooltip:Show()
+        SpellTooltip(self, self.group, self.dragChoice)
     end)
     button:SetScript("OnLeave", function() GameTooltip:Hide() end)
     button:SetScript("OnHide", function() GameTooltip:Hide() end)
@@ -234,6 +263,11 @@ local function CreateRankButton(host)
     local button = Panel.Plate(host.rankPanel, "GameFontHighlightSmall")
     button:SetHeight(RANK_BUTTON_H)
     button:RegisterForDrag("LeftButton")
+    button:SetScript("OnEnter", function(self)
+        SpellTooltip(self, self.group, self.choice)
+    end)
+    button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    button:SetScript("OnHide", function() GameTooltip:Hide() end)
     button:SetScript("OnClick", function(self)
         local group, choice = self.group, self.choice
         if not group or not choice then return end
@@ -309,11 +343,7 @@ local function LayoutChoices(host, groups)
     host.rankPanel:SetPoint("TOPLEFT", host.spellPanel, "BOTTOMLEFT", 0, -12)
     host.rankTitle:SetText(L["Select Rank"])
     host.rankSpellName:SetText(rankGroup.name)
-    host.rankHelper:SetText(S:ModuleText("cc", "highestRankHint"))
-    host.rankHelper:ClearAllPoints()
-    host.rankHelper:SetPoint("TOPRIGHT", host.rankPanel, "TOPRIGHT", -12, -10)
-    host.rankHelper:SetWidth(math.min(280, width * 0.45))
-    host.rankSpellName:SetWidth(math.max(1, width - host.rankHelper:GetWidth() - 150))
+    host.rankSpellName:SetWidth(math.max(1, width - 150))
     Panel.FitText(host.rankSpellName, host.rankSpellName:GetWidth(), 1)
 
     local current = FindChoice(rankGroup.choices, host.rankSelections[rankGroup.name])
@@ -404,8 +434,7 @@ local function LayoutEditor(host)
 
     host.lowerScroll:ClearAllPoints()
     host.lowerScroll:SetPoint("TOPLEFT", host, "TOPLEFT", 0, -(44 + gridHeight + 12))
-    host.lowerScroll:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -16, 28)
-    host.footer:SetWidth(width)
+    host.lowerScroll:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -16, 0)
     host.searchBox:SetWidth(math.min(190, math.max(110, width - 300)))
     host.resetAll:SetWidth(ButtonWidth(host.resetAll, S:ModuleText("cc", "resetAll"), 128, 24))
     host.boundCount:ClearAllPoints()
@@ -414,8 +443,42 @@ local function LayoutEditor(host)
     RefreshEditor(host)
 end
 
-RefreshEditor = function(host)
+local function UpdateInfoPanel(host)
+    local info = host.infoPanel
+    if not info then return end
+
+    local bindingText
+    for _, modifier in ipairs(modifiers) do
+        if modifier.modifier == selectedModifier then
+            for _, mouse in ipairs(mouseButtons) do
+                if mouse.button == selectedButton then
+                    bindingText = ButtonLabel(modifier, mouse)
+                    break
+                end
+            end
+            break
+        end
+    end
+    info.bindingValue:SetText(bindingText or L["Unbound"])
+
+    local selected = ns.ClickCasting.GetSpell(selectedButton, selectedModifier)
+    if selected == 0 then selected = nil end
+    local choice = FindChoice(SpellChoices(), selected)
+    if choice then
+        local detail = choice.highestRank and L["Highest Rank"] or choice.rank
+        info.spellValue:SetText(detail and (choice.name .. " - " .. detail) or choice.name)
+    elseif selected then
+        info.spellValue:SetText(tostring(selected))
+    else
+        info.spellValue:SetText(L["Unbound"])
+    end
+    Panel.FitText(info.bindingValue, info.bindingValue:GetWidth(), 2)
+    Panel.FitText(info.spellValue, info.spellValue:GetWidth(), 2)
+end
+
+RefreshEditor = function(host, infoPanel)
     if not host or not host.bindingCells then return end
+    if infoPanel then host.infoPanel = infoPanel end
     local choices = SpellChoices()
     local groups = BuildGroups(choices)
     host.groupByName = {}
@@ -457,29 +520,102 @@ RefreshEditor = function(host)
     end
     host.boundCount:SetText(L["%d / %d Bound"]:format(bound, 9))
     LayoutChoices(host, groups)
+    UpdateInfoPanel(host)
 end
 
 local function SelectBinding(button, modifier)
     selectedButton, selectedModifier = button, modifier
 end
 
-local function BuildEditor(host)
+local function BuildInfoPanel(info)
+    if not info then return end
+
+    info.categoryIcon = info:CreateTexture(nil, "ARTWORK")
+    info.categoryIcon:SetSize(40, 40)
+    info.categoryIcon:SetPoint("TOPLEFT", info, "TOPLEFT", 2, -2)
+    info.categoryIcon:SetTexture(CATEGORY_ICON)
+    info.categoryIcon:SetVertexColor(1, 0.78, 0.35, 1)
+
+    info.categoryTitle = info:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    info.categoryTitle:SetPoint("TOPLEFT", info.categoryIcon, "TOPRIGHT", 10, -3)
+    info.categoryTitle:SetText(S:ModuleText("cc", "title"))
+
+    info.categoryName = info:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    info.categoryName:SetPoint("TOPLEFT", info.categoryTitle, "BOTTOMLEFT", 0, -4)
+    info.categoryName:SetText(S:ModuleText("cc", "infoCategory"))
+
+    info.bindingHeading = info:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    info.bindingHeading:SetPoint("TOPLEFT", info, "TOPLEFT", 2, -54)
+    info.bindingHeading:SetText(S:ModuleText("cc", "infoBindingHeading"))
+
+    info.bindingValue = info:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    info.bindingValue:SetPoint("TOPLEFT", info.bindingHeading, "BOTTOMLEFT", 0, -4)
+    info.bindingValue:SetPoint("RIGHT", info, "RIGHT", -4, 0)
+    info.bindingValue:SetJustifyH("LEFT")
+
+    info.spellHeading = info:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    info.spellHeading:SetPoint("TOPLEFT", info.bindingValue, "BOTTOMLEFT", 0, -12)
+    info.spellHeading:SetText(S:ModuleText("cc", "infoSpellHeading"))
+
+    info.spellValue = info:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    info.spellValue:SetPoint("TOPLEFT", info.spellHeading, "BOTTOMLEFT", 0, -4)
+    info.spellValue:SetPoint("RIGHT", info, "RIGHT", -4, 0)
+    info.spellValue:SetJustifyH("LEFT")
+
+    local divider = info:CreateTexture(nil, "ARTWORK")
+    divider:SetPoint("TOPLEFT", info.spellValue, "BOTTOMLEFT", 0, -12)
+    divider:SetPoint("RIGHT", info, "RIGHT", -4, 0)
+    divider:SetHeight(1)
+    divider:SetColorTexture(0.55, 0.46, 0.32, 0.65)
+
+    info.helpHeading = info:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    info.helpHeading:SetPoint("TOPLEFT", divider, "BOTTOMLEFT", 0, -12)
+    info.helpHeading:SetText(S:ModuleText("cc", "infoHelpHeading"))
+
+    info.assignHelp = info:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    info.assignHelp:SetPoint("TOPLEFT", info.helpHeading, "BOTTOMLEFT", 0, -5)
+    info.assignHelp:SetPoint("RIGHT", info, "RIGHT", -4, 0)
+    info.assignHelp:SetText(S:ModuleText("cc", "editorHint") .. " " ..
+        S:ModuleText("cc", "chooseSpellHint"))
+    info.assignHelp:SetJustifyH("LEFT")
+    info.assignHelp:SetSpacing(2)
+
+    info.rankHeading = info:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    info.rankHeading:SetPoint("TOPLEFT", info.assignHelp, "BOTTOMLEFT", 0, -12)
+    info.rankHeading:SetText(S:ModuleText("cc", "infoRankHeading"))
+
+    info.rankHelp = info:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    info.rankHelp:SetPoint("TOPLEFT", info.rankHeading, "BOTTOMLEFT", 0, -5)
+    info.rankHelp:SetPoint("RIGHT", info, "RIGHT", -4, 0)
+    info.rankHelp:SetText(S:ModuleText("cc", "highestRankHint"))
+    info.rankHelp:SetJustifyH("LEFT")
+    info.rankHelp:SetSpacing(2)
+
+    info.savedHeading = info:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    info.savedHeading:SetPoint("TOPLEFT", info.rankHelp, "BOTTOMLEFT", 0, -12)
+    info.savedHeading:SetText(S:ModuleText("cc", "infoSavedHeading"))
+
+    info.savedHelp = info:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    info.savedHelp:SetPoint("TOPLEFT", info.savedHeading, "BOTTOMLEFT", 0, -5)
+    info.savedHelp:SetPoint("RIGHT", info, "RIGHT", -4, 0)
+    info.savedHelp:SetText(S:ModuleText("cc", "bindingSaved"))
+    info.savedHelp:SetJustifyH("LEFT")
+    info.savedHelp:SetSpacing(2)
+end
+
+local function BuildEditor(host, infoPanel)
     host.rankSelections = {}
     host.spellButtons = {}
     host.rankButtons = {}
     host.bindingCells = {}
     host.mouseHeaders = {}
     host.modifierLabels = {}
+    host.infoPanel = infoPanel
+    BuildInfoPanel(infoPanel)
 
     local heading = host:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     heading:SetPoint("TOPLEFT", host, "TOPLEFT", 4, -4)
     heading:SetText(S:ModuleText("cc", "assignmentHeading"))
-
-    local hint = host:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    hint:SetPoint("TOPLEFT", host, "TOPLEFT", 4, -23)
-    hint:SetText(S:ModuleText("cc", "editorHint"))
-    hint:SetJustifyH("LEFT")
-    host.headingHint = hint
 
     local boundCount = host:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     boundCount:SetJustifyH("RIGHT")
@@ -578,17 +714,6 @@ local function BuildEditor(host)
         end
     end
 
-    local footer = CreateFrame("Frame", nil, host)
-    footer:SetPoint("BOTTOMLEFT", host, "BOTTOMLEFT", 0, 0)
-    footer:SetHeight(26)
-    host.footer = footer
-
-    local saveNote = footer:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    saveNote:SetPoint("LEFT", footer, "LEFT", 4, 0)
-    saveNote:SetJustifyH("LEFT")
-    saveNote:SetText(S:ModuleText("cc", "bindingSaved"))
-    host.saveNote = saveNote
-
     local scroll = CreateFrame("ScrollFrame", nil, host)
     local content = CreateFrame("Frame", nil, scroll)
     content:SetSize(1, 1)
@@ -623,11 +748,6 @@ local function BuildEditor(host)
     if search.Instructions then search.Instructions:SetText(L["Search spells"]) end
     host.searchBox = search
 
-    local spellHint = spellPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    spellHint:SetPoint("TOPLEFT", spellPanel, "TOPLEFT", 12, -29)
-    spellHint:SetText(S:ModuleText("cc", "chooseSpellHint"))
-    host.spellHint = spellHint
-
     local noneButton = Panel.Plate(spellPanel, "GameFontHighlightSmall")
     noneButton:SetHeight(SPELL_BUTTON_H)
     noneButton:SetScript("OnClick", function()
@@ -655,10 +775,6 @@ local function BuildEditor(host)
     local rankSpellName = rankPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     rankSpellName:SetPoint("LEFT", rankTitle, "RIGHT", 6, 0)
     host.rankSpellName = rankSpellName
-
-    local rankHelper = rankPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    rankHelper:SetJustifyH("RIGHT")
-    host.rankHelper = rankHelper
 
     search:HookScript("OnTextChanged", function()
         if host.bindingCells then RefreshEditor(host) end

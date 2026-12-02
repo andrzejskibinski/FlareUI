@@ -79,8 +79,11 @@ S:SetPath("clickcasting.enabled", false)
 assert(S.modules.cc and S.modules.cc.enabled == "clickcasting.enabled" and not S.modules.cc:IsOn())
 assert(S.rows["cc.clickCastLeftShift"] and S.rows["cc.clickCastRightAlt"] and S.rows["cc.clickCastMiddleControl"])
 assert(not S.rows["uf.clickCastLeftShift"], "click-casting is no longer a Unit Frames setting")
-assert(S.modules.cc.tabs[1].wide and S.modules.cc.tabs[1].custom,
-    "click-casting uses a wide custom tab for its inline editor")
+assert(S.modules.cc.tabs[1].wide and S.modules.cc.tabs[1].custom and S.modules.cc.tabs[1].preview,
+    "click-casting uses a wide custom tab with its own Info Panel")
+assert(S.modules.cc.navIcon == "Interface\\Icons\\Spell_Holy_HolyGuidance"
+    and S.modules.cc.navIconRound == "ring" and not S.modules.cc.navIconTint,
+    "click-casting uses a Blizzard category icon with the same ring style as other modules")
 local clickCastingRows = {
     "cc.clickCastLeftShift", "cc.clickCastLeftControl", "cc.clickCastLeftAlt",
     "cc.clickCastRightShift", "cc.clickCastRightControl", "cc.clickCastRightAlt",

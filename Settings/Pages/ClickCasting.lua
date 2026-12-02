@@ -1,15 +1,18 @@
 local _, ns = ...
 local L = ns.L
 local S = ns.Settings
+local categoryIcon = "Interface\\Icons\\Spell_Holy_HolyGuidance"
 
 S:Module{
     key = "cc", group = "combat", order = 21, enabled = "clickcasting.enabled",
+    navIcon = categoryIcon, navIconRound = "ring", navIconTint = false,
     tabs = {
         {
             key = "settings",
             wide = true,
-            custom = function(host) ns.ClickCastingEditor.Build(host) end,
-            refresh = function(host) ns.ClickCastingEditor.Refresh(host) end,
+            preview = true,
+            custom = function(host, previewHost) ns.ClickCastingEditor.Build(host, previewHost) end,
+            refresh = function(host, previewHost) ns.ClickCastingEditor.Refresh(host, previewHost) end,
         },
     },
 }

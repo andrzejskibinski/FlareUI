@@ -1255,6 +1255,7 @@ local function NewHitButton(f)
     -- after the scripts, as the frames' own (a click-cast addon wraps OnEnter / OnLeave as it registers)
     _G.ClickCastFrames = _G.ClickCastFrames or {}
     _G.ClickCastFrames[hit] = true
+    if ns.ClickCasting then ns.ClickCasting.RegisterFrame(hit) end
     return hit
 end
 

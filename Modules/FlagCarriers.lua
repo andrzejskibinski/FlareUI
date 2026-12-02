@@ -135,6 +135,7 @@ local function CreateTile(i)
     f:SetScript("OnLeave", Tile.OnLeave)
     _G.ClickCastFrames = _G.ClickCastFrames or {}
     _G.ClickCastFrames[f] = true
+    if ns.ClickCasting then ns.ClickCasting.RegisterFrame(f) end
     f.noAuras = true   -- (their auras are always off: FIXED)
     Tile.Build(f, unit)
     tiles[i] = f

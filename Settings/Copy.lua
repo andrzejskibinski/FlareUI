@@ -51,6 +51,12 @@ ns.Copy = {
             tabs = { L["Settings"], L["Fonts"] },
             title = L["Cooldowns"],
         },
+        cc = {
+            desc = L["Cast assigned spells on FlareUI unit frames with mouse clicks and modifiers."],
+            offCard = L["* Assign different spells to left, right and middle clicks\n* Use Shift, Control or Alt with each mouse button\n* Cast directly on the unit under the cursor"],
+            tabs = { L["Settings"] },
+            title = L["Click Casting"],
+        },
         ch = {
             banner = L["%s is handling your chat, so FlareUI's chat stays off. Turn %s off to use FlareUI's."],
             banner2 = L["%s changes the chat too, so it can look doubled or broken. Use only one of the two."],
@@ -3201,6 +3207,51 @@ ns.Copy = {
             label = L["Boss Frames"],
             section = "uf.frames",
         },
+        ["cc.clickCastLeftShift"] = {
+            desc = L["Choose the spell cast on a FlareUI unit frame with Shift and the left mouse button. An empty assignment keeps its current click action."],
+            label = L["Shift Click"],
+            section = "cc.leftClick",
+        },
+        ["cc.clickCastLeftControl"] = {
+            desc = L["Choose the spell cast on a FlareUI unit frame with Control and the left mouse button. An empty assignment keeps its current click action."],
+            label = L["Control Click"],
+            section = "cc.leftClick",
+        },
+        ["cc.clickCastLeftAlt"] = {
+            desc = L["Choose the spell cast on a FlareUI unit frame with Alt and the left mouse button. An empty assignment keeps its current click action."],
+            label = L["Alt Click"],
+            section = "cc.leftClick",
+        },
+        ["cc.clickCastRightShift"] = {
+            desc = L["Choose the spell cast on a FlareUI unit frame with Shift and the right mouse button. An empty assignment keeps its current click action."],
+            label = L["Shift Click"],
+            section = "cc.rightClick",
+        },
+        ["cc.clickCastRightControl"] = {
+            desc = L["Choose the spell cast on a FlareUI unit frame with Control and the right mouse button. An empty assignment keeps its current click action."],
+            label = L["Control Click"],
+            section = "cc.rightClick",
+        },
+        ["cc.clickCastRightAlt"] = {
+            desc = L["Choose the spell cast on a FlareUI unit frame with Alt and the right mouse button. An empty assignment keeps its current click action."],
+            label = L["Alt Click"],
+            section = "cc.rightClick",
+        },
+        ["cc.clickCastMiddleShift"] = {
+            desc = L["Choose the spell cast on a FlareUI unit frame with Shift and the middle mouse button. An empty assignment keeps its current click action."],
+            label = L["Shift Click"],
+            section = "cc.middleClick",
+        },
+        ["cc.clickCastMiddleControl"] = {
+            desc = L["Choose the spell cast on a FlareUI unit frame with Control and the middle mouse button. An empty assignment keeps its current click action."],
+            label = L["Control Click"],
+            section = "cc.middleClick",
+        },
+        ["cc.clickCastMiddleAlt"] = {
+            desc = L["Choose the spell cast on a FlareUI unit frame with Alt and the middle mouse button. An empty assignment keeps its current click action."],
+            label = L["Alt Click"],
+            section = "cc.middleClick",
+        },
         ["uf.castbar"] = {
             desc = L["Shows your cast bar as its own frame in FlareUI's style. Turn it off for Blizzard's cast bar."],
             label = L["Player Cast Bar"],
@@ -3533,6 +3584,9 @@ ns.Copy = {
         ["uf.fontsTof"] = L["Target of Focus"],
         ["uf.fontsTot"] = L["Target of Target"],
         ["uf.frameStyleSection"] = L["Frame Style"],
+        ["cc.leftClick"] = L["Left Click"],
+        ["cc.rightClick"] = L["Right Click"],
+        ["cc.middleClick"] = L["Middle Click"],
         ["uf.frames"] = L["Frames"],
         ["uf.look"] = L["Look"],
     },

@@ -420,6 +420,7 @@ function TT.Create(f)
     -- click-casting on a main tank's target too, as on every other tile
     _G.ClickCastFrames = _G.ClickCastFrames or {}
     _G.ClickCastFrames[t] = true
+    if ns.ClickCasting then ns.ClickCasting.RegisterFrame(t) end
     t:Hide()
     SecureHandlerSetFrameRef(f, "fuiTankTarget", t)
     f:SetAttribute("refreshUnitChange", TT.SNIPPET)
@@ -520,6 +521,7 @@ local function InitTile(header, name)
     -- after the scripts: a click-cast addon wraps OnEnter / OnLeave as it registers the frame
     _G.ClickCastFrames = _G.ClickCastFrames or {}
     _G.ClickCastFrames[f] = true
+    if ns.ClickCasting then ns.ClickCasting.RegisterFrame(f) end
     Tile.Build(f, nil)
     if header.ctx == tankCtx then TT.Create(f) end
     f:HookScript("OnAttributeChanged", function(self, attr, value)

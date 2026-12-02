@@ -66,6 +66,7 @@ Modules\ProcGlow.lua
 Modules\XPBar.lua
 Modules\Visibility.lua
 Modules\BarText.lua
+Modules\ClickCasting.lua
 Modules\UnitFrames.lua
 Modules\UnitFramesRing.lua
 Modules\UnitFramesDragon.lua
@@ -121,6 +122,7 @@ Settings\Fonts.lua
 Settings\Pages\About.lua
 Settings\Pages\ActionBars.lua
 Settings\Pages\CooldownManager.lua
+Settings\Pages\ClickCasting.lua
 Settings\Pages\UnitFrames.lua
 Settings\Pages\ResourceBars.lua
 Settings\Pages\Nameplates.lua

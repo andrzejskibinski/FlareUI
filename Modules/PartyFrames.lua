@@ -3251,6 +3251,7 @@ local function SecureUnitButton(name, unit)
     -- after the scripts: a click-cast addon wraps OnEnter / OnLeave as it registers the frame
     _G.ClickCastFrames = _G.ClickCastFrames or {}
     _G.ClickCastFrames[f] = true
+    if ns.ClickCasting then ns.ClickCasting.RegisterFrame(f) end
     return f
 end
 

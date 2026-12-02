@@ -137,6 +137,7 @@ local function CreateTile(i)
     -- after the scripts: a click-cast addon wraps OnEnter / OnLeave as it registers the frame
     _G.ClickCastFrames = _G.ClickCastFrames or {}
     _G.ClickCastFrames[f] = true
+    if ns.ClickCasting then ns.ClickCasting.RegisterFrame(f) end
     Tile.Build(f, unit)
     pcall(f.RegisterUnitEvent, f, "UNIT_TARGETABLE_CHANGED", unit)
     -- the tile shows the player's threat on this boss: its threat list, and the player's situation

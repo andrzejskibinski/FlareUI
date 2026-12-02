@@ -1042,6 +1042,11 @@ local defaults = {
             },
         },
 
+        -- [[ CLICK CASTING MODULE ]]
+        clickcasting = {
+            enabled = false,
+        },
+
         -- [[ RADIAL MENU MODULE ]] radial contents are per character (db.global)
         radialmenu = {
             enabled = false,

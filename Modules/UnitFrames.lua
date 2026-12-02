@@ -6211,6 +6211,7 @@ local function CreateUnitFrame(unit)
     -- later SetScript would replace its wrappers
     _G.ClickCastFrames = _G.ClickCastFrames or {}
     _G.ClickCastFrames[f] = true
+    if ns.ClickCasting then ns.ClickCasting.RegisterFrame(f) end
     f:SetScript("OnEvent", OnUnitEvent)
     for _, event in ipairs(UNIT_EVENTS) do
         pcall(f.RegisterUnitEvent, f, event, unit)

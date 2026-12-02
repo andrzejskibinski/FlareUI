@@ -70,11 +70,15 @@ E.C_UnitAuras = { GetAuraDataByIndex = function(_, index, filter) if index == 1 
 E.C_Secrets = { GetSpellAuraSecrecy = function() return 0 end }
 E.canaccessvalue = function() return true end
 for _, file in ipairs({
-    "About", "ActionBars", "CooldownManager", "UnitFrames", "ResourceBars", "Nameplates", "Chat", "DamageMeter",
+    "About", "ActionBars", "CooldownManager", "ClickCasting", "UnitFrames", "ResourceBars", "Nameplates", "Chat", "DamageMeter",
     "Tooltips", "Auras", "BuffReminders", "Minimap", "QuestTracker", "RadialMenu", "QualityOfLife", "BagsLooting", "Advanced", "Language",
 }) do
     ui:load("Settings/Pages/" .. file .. ".lua", ns)
 end
+S:SetPath("clickcasting.enabled", false)
+assert(S.modules.cc and S.modules.cc.enabled == "clickcasting.enabled" and not S.modules.cc:IsOn())
+assert(S.rows["cc.clickCastLeftShift"] and S.rows["cc.clickCastRightAlt"] and S.rows["cc.clickCastMiddleControl"])
+assert(not S.rows["uf.clickCastLeftShift"], "click-casting is no longer a Unit Frames setting")
 for _, module in pairs(S.modules) do
     if module.enabled then S:SetPath(module.enabled, true) end
 end

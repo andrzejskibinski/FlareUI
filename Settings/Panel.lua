@@ -2330,6 +2330,13 @@ local function ShowCustom(module, tab)
         if preview.pause then preview.pause:Hide() end
         for _, region in ipairs({ preview.picture, preview.title, preview.desc, preview.tip }) do region:Hide() end
         preview.host:Show()
+        -- tab.previewFooter: the column in two boxes as Nameplates' (the text above, the tab's own
+        -- part of that height below)
+        if tab.previewFooter then
+            local top = math.max(120, math.floor((page.right:GetHeight() or 600) - tab.previewFooter))
+            SideBoxes(true, top)
+            preview.host.textHeight = top - GAP
+        end
     end
     if tab.refresh then tab.refresh(host, preview.host) end
 end

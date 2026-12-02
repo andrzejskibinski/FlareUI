@@ -1,13 +1,12 @@
-local _, ns = ...
+local ADDON_NAME, ns = ...
 local L = ns.L
 local S = ns.Settings
 local Panel = ns.SettingsPanel
-local CATEGORY_ICON = S.modules.cc.navIcon
 
 local mouseButtons = {
     { button = "1", key = "Left", label = L["Left Click"] },
-    { button = "2", key = "Right", label = L["Right Click"] },
     { button = "3", key = "Middle", label = L["Middle Click"] },
+    { button = "2", key = "Right", label = L["Right Click"] },
 }
 local modifiers = {
     { key = "Shift", label = L["Shift"], modifier = "shift" },
@@ -16,13 +15,40 @@ local modifiers = {
 }
 local selectedButton, selectedModifier = "1", "shift"
 local draggedChoice, dragGhost
-local ROW_LABEL_W, CELL_H, CELL_GAP = 76, 64, 8
-local GRID_HEADER_H, SPELL_BUTTON_H, RANK_BUTTON_H = 28, 38, 27
-local GAP = 8
-local RefreshEditor
+-- every size in one table (the main chunk keeps few locals)
+local LAYOUT = {
+    rowLabelW = 76, cellH = 48, cellGap = 6, gridHeaderH = 24, gridTop = 40,
+    spellH = 38, spellIcon = 26, spellIconSelected = 30, rankH = 26, gap = 8,
+    tabLabelW = 104, inlineLabelMin = 420, headingH = 40, stripIcon = 36, infoPad = 14, infoFooter = 78,
+}
+local GOLD = { 1, 0.82, 0.28 }
+local BRONZE = { 0.65, 0.49, 0.27 }
+-- the classic action-slot glow, in gold: the selected slot and the selected spell share it
+local GLOW = "Interface\\Buttons\\UI-ActionButton-Border"
+local RefreshEditor, ShowInfo
+
+local function Text(key) return S:ModuleText("cc", key) end
 
 local function ButtonLabel(modifier, mouse)
     return L[modifier.key .. " + " .. mouse.key .. " Click"]
+end
+
+local function BindingLabel(button, modifier)
+    for _, mod in ipairs(modifiers) do
+        if mod.modifier == modifier then
+            for _, mouse in ipairs(mouseButtons) do
+                if mouse.button == button then return ButtonLabel(mod, mouse) end
+            end
+        end
+    end
+end
+
+local function SelectedLabel() return BindingLabel(selectedButton, selectedModifier) end
+
+local function AssignedValue(button, modifier)
+    local value = ns.ClickCasting.GetSpell(button, modifier)
+    if value == 0 then return nil end
+    return value
 end
 
 local function SpellChoices()
@@ -35,15 +61,33 @@ local function SpellChoices()
             rank = type(choice.rank) == "string" and choice.rank ~= "" and choice.rank or nil,
             highestRank = choice.highestRank,
             texture = choice.texture,
+            line = choice.line,
+            lineName = type(choice.lineName) == "string" and choice.lineName ~= "" and choice.lineName or nil,
+            order = choice.order,
+            action = choice.action, desc = choice.desc,
         }
     end
     return choices
 end
 
 local function FindChoice(choices, value)
+    if value == nil then return nil end
     for _, choice in ipairs(choices) do
         if choice.value == value then return choice end
     end
+end
+
+-- "Healing Touch - Highest Rank", or the raw value of a spell no longer in the book
+local function ChoiceText(choice, value)
+    if choice then
+        local detail = choice.highestRank and L["Highest Rank"] or choice.rank
+        return detail and (choice.name .. " - " .. detail) or choice.name
+    end
+    return value and tostring(value) or L["Unbound"]
+end
+
+local function IconText(texture, text)
+    return ("|T%s:18:18:0:0:64:64:5:59:5:59|t %s"):format(tostring(texture or 134400), text)
 end
 
 local function SetButtonText(button, text)
@@ -69,11 +113,16 @@ local function BuildGroups(choices)
                 group = {
                     name = choice.name,
                     texture = choice.texture,
+                    line = choice.line or 0,
+                    lineName = choice.lineName,
+                    order = choice.order or 0,
+                    desc = choice.desc,
                     choices = {},
                 }
                 byName[choice.name] = group
                 groups[#groups + 1] = group
             end
+            if choice.order and choice.order < group.order then group.order = choice.order end
             group.choices[#group.choices + 1] = choice
         end
     end
@@ -97,6 +146,7 @@ local function BuildGroups(choices)
                 if choice.rank then hasRankText = true end
             end
         end
+        group.rankCount = explicitRanks
         group.hasRanks = explicitRanks > 1 or hasRankText
         if group.hasRanks and group.highestChoice then
             group.defaultChoice = group.highestChoice
@@ -110,42 +160,59 @@ local function BuildGroups(choices)
         end
     end
 
-    table.sort(groups, function(a, b) return a.name:lower() < b.name:lower() end)
+    -- the spellbook's own order: tab by tab, then as the book lists them
+    table.sort(groups, function(a, b)
+        if a.line ~= b.line then return a.line < b.line end
+        if a.order ~= b.order then return a.order < b.order end
+        return a.name:lower() < b.name:lower()
+    end)
     return groups
 end
 
-local function FilterGroups(groups, query)
-    local folded = S:Fold(query or "")
-    if folded == "" then return groups end
-    local matches = {}
-    for _, group in ipairs(groups) do
-        local matched = S:Fold(group.name):find(folded, 1, true) ~= nil
-        if not matched then
-            for _, choice in ipairs(group.choices) do
-                if S:Fold(choice.text):find(folded, 1, true) then
-                    matched = true
-                    break
+-- a rank's label: Highest Rank, the book's "Rank 3", else its place among the ranks
+local function RankLabel(group, choice)
+    if choice.highestRank then return L["Highest Rank"] end
+    if choice.rank then return choice.rank end
+    local number = 0
+    for _, candidate in ipairs(group.choices) do
+        if not candidate.highestRank then
+            number = number + 1
+            if candidate == choice then break end
+        end
+    end
+    return L["Rank %d"]:format(number)
+end
+
+-- the other slots each spell is bound to (the selected slot is left out)
+local function UsedElsewhere(choices)
+    local used = {}
+    for _, modifier in ipairs(modifiers) do
+        for _, mouse in ipairs(mouseButtons) do
+            if not (mouse.button == selectedButton and modifier.modifier == selectedModifier) then
+                local choice = FindChoice(choices, AssignedValue(mouse.button, modifier.modifier))
+                if choice then
+                    used[choice.name] = used[choice.name] or {}
+                    table.insert(used[choice.name], ButtonLabel(modifier, mouse))
                 end
             end
         end
-        if matched then matches[#matches + 1] = group end
     end
-    return matches
+    return used
 end
 
-local function PlaceButtons(parent, buttons, width, top, buttonHeight)
-    local x, row = 12, 0
+local function PlaceButtons(parent, buttons, left, right, top, buttonHeight)
+    local x, row = left, 0
     for _, button in ipairs(buttons) do
         local buttonWidth = button:GetWidth()
-        if x > 12 and x + buttonWidth > width - 12 then
+        if x > left and x + buttonWidth > right then
             row = row + 1
-            x = 12
+            x = left
         end
         button:ClearAllPoints()
         button:SetPoint("TOPLEFT", parent, "TOPLEFT",
-            x, -(top + row * (buttonHeight + GAP)))
+            x, -(top + row * (buttonHeight + LAYOUT.gap)))
         button:Show()
-        x = x + buttonWidth + GAP
+        x = x + buttonWidth + LAYOUT.gap
     end
     return row + 1
 end
@@ -226,19 +293,56 @@ local function SpellTooltip(owner, group, choice)
     GameTooltip:Show()
 end
 
+-- an icon not chosen goes grey while another is (lit: under the pointer, shown in full)
+local function PaintSpellButton(button, lit)
+    local dim = button.dimmed and not lit
+    button.Icon:SetDesaturated(dim and true or false)
+    button.Icon:SetAlpha(dim and 0.55 or 1)
+end
+
+local function AddGlow(parent, size)
+    local glow = parent:CreateTexture(nil, "BACKGROUND", nil, 1)
+    glow:SetTexture(GLOW)
+    glow:SetBlendMode("ADD")
+    glow:SetVertexColor(GOLD[1], GOLD[2], GOLD[3], 0.9)
+    glow:SetSize(size, size)
+    glow:Hide()
+    return glow
+end
+
 local function CreateSpellButton(host)
     local button = Panel.Plate(host.spellPanel, "GameFontHighlightSmall")
-    button:SetSize(SPELL_BUTTON_H, SPELL_BUTTON_H)
+    button:SetSize(LAYOUT.spellH, LAYOUT.spellH)
     button.Icon = button:CreateTexture(nil, "ARTWORK")
-    button.Icon:SetSize(26, 26)
+    button.Icon:SetSize(LAYOUT.spellIcon, LAYOUT.spellIcon)
     button.Icon:SetPoint("CENTER", button, "CENTER")
     button.Icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
     button.Text:Hide()
-    button:SetScript("OnEnter", function(self)
+    button.Glow = AddGlow(button, LAYOUT.spellH * 1.75)
+    button.Glow:SetPoint("CENTER", button, "CENTER")
+    button.Ring = Panel.ThickEdge(button)
+    button.Ring:SetBackdropBorderColor(GOLD[1], GOLD[2], GOLD[3], 1)
+    button.Ring:Hide()
+    -- a gold pip: this spell is already bound to another slot
+    button.UsedPip = button:CreateTexture(nil, "OVERLAY")
+    button.UsedPip:SetSize(8, 8)
+    button.UsedPip:SetPoint("BOTTOMRIGHT", button, "BOTTOMRIGHT", -5, 5)
+    -- (our smooth disc, not a square fill)
+    button.UsedPip:SetTexture("Interface\\AddOns\\" .. ADDON_NAME .. "\\Media\\Panel\\Circle.tga")
+    button.UsedPip:SetVertexColor(GOLD[1], GOLD[2], GOLD[3], 1)
+    button.UsedPip:Hide()
+    -- (hooked: the plate's own face lights up on the pointer too)
+    button:HookScript("OnEnter", function(self)
         if not self.group then return end
+        PaintSpellButton(self, true)
+        ShowInfo(host, { kind = "spell", name = self.group.name })
         SpellTooltip(self, self.group, self.dragChoice)
     end)
-    button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    button:HookScript("OnLeave", function(self)
+        PaintSpellButton(self)
+        GameTooltip:Hide()
+        ShowInfo(host, nil)
+    end)
     button:SetScript("OnHide", function() GameTooltip:Hide() end)
     button:RegisterForDrag("LeftButton")
     button:SetScript("OnClick", function(self)
@@ -260,13 +364,18 @@ local function CreateSpellButton(host)
 end
 
 local function CreateRankButton(host)
-    local button = Panel.Plate(host.rankPanel, "GameFontHighlightSmall")
-    button:SetHeight(RANK_BUTTON_H)
+    local button = Panel.Plate(host.selectedStrip, "GameFontHighlightSmall")
+    button:SetHeight(LAYOUT.rankH)
     button:RegisterForDrag("LeftButton")
-    button:SetScript("OnEnter", function(self)
+    button:HookScript("OnEnter", function(self)
+        if not (self.group and self.choice) then return end
+        ShowInfo(host, { kind = "rank", name = self.group.name, value = self.choice.value })
         SpellTooltip(self, self.group, self.choice)
     end)
-    button:SetScript("OnLeave", function() GameTooltip:Hide() end)
+    button:HookScript("OnLeave", function()
+        GameTooltip:Hide()
+        ShowInfo(host, nil)
+    end)
     button:SetScript("OnHide", function() GameTooltip:Hide() end)
     button:SetScript("OnClick", function(self)
         local group, choice = self.group, self.choice
@@ -284,196 +393,346 @@ local function CreateRankButton(host)
     return button
 end
 
-local function LayoutChoices(host, groups)
-    local width = math.max(1, host.lowerScroll:GetWidth())
-    host.lowerContent:SetWidth(width)
-    host.spellPanel:ClearAllPoints()
-    host.spellPanel:SetPoint("TOPLEFT", host.lowerContent, "TOPLEFT", 0, 0)
-    host.spellPanel:SetWidth(width)
+-- the selected slot's spell, large, with its ranks beside it (returns its height)
+local function LayoutStrip(host, choices, width)
+    local strip = host.selectedStrip
+    strip:SetWidth(width)
+    local value = AssignedValue(selectedButton, selectedModifier)
+    local choice = FindChoice(choices, value)
+    local group = host.groupByName[host.selectedSpellName]
 
-    local query = host.searchBox:GetText() or ""
-    local visibleGroups = FilterGroups(groups, query)
-    host.visibleSpellGroups = visibleGroups
-    local visibleButtons = { host.noneButton }
-    host.noneButton:Show()
-    host.noneButton:SetSelected(host.selectedSpellName == nil)
-
-    local maxButtonWidth = math.max(120, width - 24)
-    for i, group in ipairs(visibleGroups) do
-        local button = host.spellButtons[i]
-        if not button then
-            button = CreateSpellButton(host)
-            host.spellButtons[i] = button
-        end
-        button.group = group
-        button.Icon:SetTexture(group.texture or 134400)
-        button.Icon:Show()
-        button:SetWidth(SPELL_BUTTON_H)
-        button:SetSelected(group.name == host.selectedSpellName)
-        local selected = FindChoice(group.choices, host.rankSelections[group.name])
-        button.dragChoice = selected or group.defaultChoice
-        visibleButtons[#visibleButtons + 1] = button
-    end
-    for i = #visibleGroups + 1, #host.spellButtons do host.spellButtons[i]:Hide() end
-
-    local noneWidth = ButtonWidth(host.noneButton, S:ModuleText("cc", "noneUnbind"), 130, 20)
-    host.noneButton:SetWidth(math.min(maxButtonWidth, noneWidth))
-    local spellRows = PlaceButtons(host.spellPanel, visibleButtons, width, 48, SPELL_BUTTON_H)
-    host.empty:SetShown(#visibleGroups == 0)
-    local emptyHeight = #visibleGroups == 0 and 24 or 0
-    if emptyHeight > 0 then
-        host.empty:ClearAllPoints()
-        host.empty:SetPoint("TOPLEFT", host.spellPanel, "TOPLEFT", 12,
-            -(48 + spellRows * (SPELL_BUTTON_H + GAP)))
-    end
-    local spellPanelHeight = 48 + spellRows * (SPELL_BUTTON_H + GAP) + emptyHeight + 8
-    host.spellPanel:SetHeight(spellPanelHeight)
-
-    local rankGroup = host.groupByName[host.selectedSpellName]
-    if not (rankGroup and rankGroup.hasRanks) then
-        host.rankPanel:Hide()
-        host.lowerContent:SetHeight(spellPanelHeight)
-        host.lowerScroll:UpdateScrollChildRect()
-        return
+    strip.Icon:SetTexture(choice and choice.texture or group and group.texture or 134400)
+    strip.Icon:SetShown(value ~= nil)
+    strip.Glow:SetShown(value ~= nil)
+    strip.Slot:SetBackdropBorderColor(value and GOLD[1] or BRONZE[1], value and GOLD[2] or BRONZE[2],
+        value and GOLD[3] or BRONZE[3], value and 1 or 0.45)
+    if value then
+        strip.Name:SetText(choice and choice.name or tostring(value))
+        strip.Name:SetTextColor(1, 1, 1)
+        strip.Sub:SetText(choice and (choice.highestRank and L["Highest Rank"] or choice.rank) or "")
+    else
+        strip.Name:SetText(Text("noSpell"))
+        strip.Name:SetTextColor(0.55, 0.55, 0.55)
+        strip.Sub:SetText(Text("stripEmpty"))
     end
 
-    host.rankPanel:Show()
-    host.rankPanel:SetWidth(width)
-    host.rankPanel:ClearAllPoints()
-    host.rankPanel:SetPoint("TOPLEFT", host.spellPanel, "BOTTOMLEFT", 0, -12)
-    host.rankTitle:SetText(L["Select Rank"])
-    host.rankSpellName:SetText(rankGroup.name)
-    host.rankSpellName:SetWidth(math.max(1, width - 150))
-    Panel.FitText(host.rankSpellName, host.rankSpellName:GetWidth(), 1)
+    local textLeft = 12 + LAYOUT.stripIcon + 10
+    local room = math.max(1, width - textLeft - 12)
+    strip.Name:SetTextScale(1)
+    local textW = math.min(room, math.ceil(math.max(strip.Name:GetUnboundedStringWidth() or 0,
+        strip.Sub:GetUnboundedStringWidth() or 0)))
+    strip.Name:SetWidth(math.max(1, textW))
+    strip.Sub:SetWidth(math.max(1, textW))
+    Panel.FitText(strip.Name, textW, 1)
+    Panel.FitText(strip.Sub, textW, 1)
 
-    local current = FindChoice(rankGroup.choices, host.rankSelections[rankGroup.name])
+    local height = LAYOUT.stripIcon
+    if not (choice and group and group.hasRanks) then
+        for _, button in ipairs(host.rankButtons) do button:Hide() end
+        strip:SetHeight(height)
+        return height
+    end
+
+    local current = FindChoice(group.choices, host.rankSelections[group.name])
     if not current then
-        current = rankGroup.defaultChoice
-        host.rankSelections[rankGroup.name] = current.value
+        current = group.defaultChoice
+        host.rankSelections[group.name] = current.value
     end
-    local rankButtons = {}
-    local rankNumber = 0
-    for i, choice in ipairs(rankGroup.choices) do
+    local rankButtons, total = {}, 0
+    for i, rank in ipairs(group.choices) do
         local button = host.rankButtons[i]
         if not button then
             button = CreateRankButton(host)
             host.rankButtons[i] = button
         end
-        button.group, button.choice = rankGroup, choice
-        local label
-        if choice.highestRank then
-            label = L["Highest Rank"]
-        else
-            rankNumber = rankNumber + 1
-            label = choice.rank or L["Rank %d"]:format(rankNumber)
-        end
-        local rankWidth = ButtonWidth(button, label, 66, 24)
-        button:SetWidth(math.min(maxButtonWidth, rankWidth))
-        button:SetSelected(choice.value == current.value)
+        button.group, button.choice = group, rank
+        button:SetWidth(math.min(math.max(66, room), ButtonWidth(button, RankLabel(group, rank), 66, 24)))
+        button:SetSelected(rank.value == current.value)
         rankButtons[#rankButtons + 1] = button
+        total = total + button:GetWidth() + LAYOUT.gap
     end
-    for i = #rankGroup.choices + 1, #host.rankButtons do host.rankButtons[i]:Hide() end
+    for i = #group.choices + 1, #host.rankButtons do host.rankButtons[i]:Hide() end
 
-    local rankRows = PlaceButtons(host.rankPanel, rankButtons, width, 42, RANK_BUTTON_H)
-    local rankPanelHeight = 42 + rankRows * (RANK_BUTTON_H + GAP) + 10
-    host.rankPanel:SetHeight(rankPanelHeight)
-    host.lowerContent:SetHeight(spellPanelHeight + 12 + rankPanelHeight)
+    -- beside the name when the row has room, else under it
+    local chipsLeft = textLeft + textW + 20
+    if chipsLeft + total - LAYOUT.gap <= width - 12 then
+        PlaceButtons(strip, rankButtons, chipsLeft, width - 12,
+            (LAYOUT.stripIcon - LAYOUT.rankH) / 2, LAYOUT.rankH)
+    else
+        local rows = PlaceButtons(strip, rankButtons, textLeft, width - 12,
+            LAYOUT.stripIcon + 8, LAYOUT.rankH)
+        height = LAYOUT.stripIcon + 8 + rows * (LAYOUT.rankH + LAYOUT.gap) - LAYOUT.gap
+    end
+    strip:SetHeight(height)
+    return height
+end
+
+local function LayoutChoices(host, groups, choices)
+    local width = math.max(1, host.lowerScroll:GetWidth())
+    local panel = host.spellPanel
+    host.lowerContent:SetWidth(width)
+    panel:ClearAllPoints()
+    panel:SetPoint("TOPLEFT", host.lowerContent, "TOPLEFT", 0, 0)
+    panel:SetWidth(width)
+    host.visibleSpellGroups = groups
+
+    host.noneButton:SetWidth(ButtonWidth(host.noneButton, Text("noneUnbind"), 96, 24))
+    host.noneButton:SetSelected(host.selectedSpellName == nil)
+    host.spellHeading:SetText(Text("chooseSpellFor"):format("|cffffffff" .. SelectedLabel() .. "|r"))
+    Panel.FitText(host.spellHeading, width - host.noneButton:GetWidth() - 36, 1)
+
+    local used = UsedElsewhere(choices)
+    host.usedBy = used
+    local labelled = false
+    for _, group in ipairs(groups) do
+        if group.lineName then labelled = true break end
+    end
+    local inline = labelled and width >= LAYOUT.inlineLabelMin
+    local iconLeft = inline and (12 + LAYOUT.tabLabelW) or 12
+
+    local y, index, headerIndex, i = LAYOUT.headingH, 0, 0, 1
+    while i <= #groups do
+        local line, lineName = groups[i].line, groups[i].lineName
+        local sectionButtons = {}
+        while i <= #groups and groups[i].line == line do
+            local group = groups[i]
+            index = index + 1
+            local button = host.spellButtons[index]
+            if not button then
+                button = CreateSpellButton(host)
+                host.spellButtons[index] = button
+            end
+            local isSelected = group.name == host.selectedSpellName
+            button.group = group
+            button.Icon:SetTexture(group.texture or 134400)
+            local iconSize = isSelected and LAYOUT.spellIconSelected or LAYOUT.spellIcon
+            button.Icon:SetSize(iconSize, iconSize)
+            button:SetSelected(isSelected)
+            button.Glow:SetShown(isSelected)
+            button.Ring:SetShown(isSelected)
+            button.dimmed = host.selectedSpellName ~= nil and not isSelected
+            PaintSpellButton(button)
+            button.usedBy = used[group.name]
+            button.UsedPip:SetShown(button.usedBy ~= nil)
+            button.dragChoice = FindChoice(group.choices, host.rankSelections[group.name])
+                or group.defaultChoice
+            sectionButtons[#sectionButtons + 1] = button
+            i = i + 1
+        end
+
+        if labelled then
+            headerIndex = headerIndex + 1
+            local header = host.tabHeaders[headerIndex]
+            if not header then
+                header = panel:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
+                header:SetJustifyH("LEFT")
+                header:SetTextColor(0.85, 0.70, 0.45)
+                header:SetWordWrap(false)
+                host.tabHeaders[headerIndex] = header
+            end
+            header:SetText(lineName or "")
+            header:ClearAllPoints()
+            header:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -y)
+            if inline then
+                header:SetSize(LAYOUT.tabLabelW - 8, LAYOUT.spellH)
+                header:SetJustifyV("MIDDLE")
+            else
+                header:SetSize(width - 24, 16)
+                header:SetJustifyV("TOP")
+                y = y + 18
+            end
+            Panel.FitText(header, header:GetWidth(), 1)
+            header:Show()
+        end
+        local rows = PlaceButtons(panel, sectionButtons, iconLeft, width - 12, y, LAYOUT.spellH)
+        y = y + rows * (LAYOUT.spellH + LAYOUT.gap) + 4
+    end
+    for n = index + 1, #host.spellButtons do host.spellButtons[n]:Hide() end
+    for n = headerIndex + 1, #host.tabHeaders do host.tabHeaders[n]:Hide() end
+
+    host.stripDivider:ClearAllPoints()
+    host.stripDivider:SetPoint("TOPLEFT", panel, "TOPLEFT", 12, -(y + 2))
+    host.stripDivider:SetPoint("TOPRIGHT", panel, "TOPRIGHT", -12, -(y + 2))
+    y = y + 14
+    host.selectedStrip:ClearAllPoints()
+    host.selectedStrip:SetPoint("TOPLEFT", panel, "TOPLEFT", 0, -y)
+    y = y + LayoutStrip(host, choices, width) + 14
+
+    -- the box reaches the bottom of the page even when its content is short
+    local total = math.max(y, host.lowerScroll:GetHeight() or 0)
+    panel:SetHeight(total)
+    host.lowerContent:SetHeight(total)
     host.lowerScroll:UpdateScrollChildRect()
 end
 
-local function SetCell(cell, choice, value, active)
-    cell.ActiveFill:SetShown(active)
-    cell.ActiveDot:SetShown(active)
-    cell.edge:SetBackdropBorderColor(active and 1 or 0.65,
-        active and 0.82 or 0.49, active and 0.28 or 0.27, 1)
-    cell.Icon:SetTexture(choice and choice.texture or 134400)
-    cell.Icon:SetShown(choice ~= nil and choice.texture ~= nil)
-    cell.EmptyPlus:SetShown(choice == nil and value == nil)
-    if choice then
-        cell.AssignmentText:SetText(choice.name)
-        local detail = choice.highestRank and L["Highest Rank"] or choice.rank
-        cell.AssignmentDetail:SetText(detail or "")
-        cell.AssignmentDetail:SetShown(detail ~= nil and detail ~= "")
+-- an empty slot: "Unbound" in grey, "+ Assign" in gold under the pointer
+local function PaintEmptyCell(cell)
+    if not cell.empty then return end
+    cell.AssignmentText:SetText(cell.hovered and Text("assignHover") or L["Unbound"])
+    if cell.hovered then
+        cell.AssignmentText:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
     else
-        cell.AssignmentText:SetText(value and tostring(value) or L["Unbound"])
-        cell.AssignmentDetail:SetText("")
-        cell.AssignmentDetail:Hide()
+        cell.AssignmentText:SetTextColor(0.5, 0.5, 0.5)
     end
-    Panel.FitText(cell.AssignmentText, cell:GetWidth() - 16, 1)
+end
+
+local function SetCell(cell, choice, value, active)
+    cell.empty = value == nil
+    cell.ActiveFill:SetShown(active)
+    cell.Background:SetShown(value ~= nil)
+    local edge = active and GOLD or BRONZE
+    cell.edge:SetBackdropBorderColor(edge[1], edge[2], edge[3], (active or value) and 1 or 0.35)
+    cell.Icon:SetTexture(choice and choice.texture or 134400)
+    cell.Icon:SetShown(value ~= nil)
+    cell.IconGlow:SetShown(active and value ~= nil)
+
+    local text, detail = cell.AssignmentText, cell.AssignmentDetail
+    text:ClearAllPoints()
+    detail:ClearAllPoints()
+    if value == nil then
+        text:SetPoint("LEFT", cell, "LEFT", 8, 0)
+        text:SetPoint("RIGHT", cell, "RIGHT", -8, 0)
+        text:SetJustifyH("CENTER")
+        detail:SetText("")
+        detail:Hide()
+        PaintEmptyCell(cell)
+        Panel.FitText(text, cell:GetWidth() - 16, 1)
+        return
+    end
+
+    local rank = choice and (choice.highestRank and L["Highest Rank"] or choice.rank)
+    text:SetJustifyH("LEFT")
+    text:SetTextColor(1, 1, 1)
+    text:SetText(choice and choice.name or tostring(value))
+    local hasDetail = rank ~= nil and rank ~= ""
+    text:SetPoint("LEFT", cell.Icon, "RIGHT", 8, hasDetail and 7 or 0)
+    text:SetPoint("RIGHT", cell, "RIGHT", -8, 0)
+    detail:SetText(rank or "")
+    detail:SetShown(hasDetail)
+    if hasDetail then
+        detail:SetPoint("LEFT", cell.Icon, "RIGHT", 8, -8)
+        detail:SetPoint("RIGHT", cell, "RIGHT", -8, 0)
+    end
+    Panel.FitText(text, cell:GetWidth() - 56, 1)
 end
 
 local function LayoutEditor(host)
     local width = host:GetWidth()
-    local gridHeight = GRID_HEADER_H + 3 * CELL_H + 2 * CELL_GAP
-    host.grid:SetWidth(width)
+    local gridHeight = LAYOUT.gridHeaderH + 3 * LAYOUT.cellH + 2 * LAYOUT.cellGap
+    local gridWidth = width - 24
+    local panelHeight = LAYOUT.gridTop + gridHeight + 12
+    host.assignmentPanel:SetHeight(panelHeight)
+    host.grid:SetWidth(gridWidth)
     host.grid:SetHeight(gridHeight)
     host.grid:ClearAllPoints()
-    host.grid:SetPoint("TOPLEFT", host, "TOPLEFT", 0, -44)
+    host.grid:SetPoint("TOPLEFT", host.assignmentPanel, "TOPLEFT", 12, -LAYOUT.gridTop)
 
-    local cellWidth = (width - ROW_LABEL_W - 16 - 2 * CELL_GAP) / 3
+    local rowStep = LAYOUT.cellH + LAYOUT.cellGap
+    local cellWidth = (gridWidth - LAYOUT.rowLabelW - 2 * LAYOUT.cellGap) / 3
     for index, cell in ipairs(host.bindingCells) do
         local column = (index - 1) % 3
         local row = math.floor((index - 1) / 3)
         cell:SetWidth(cellWidth)
         cell:ClearAllPoints()
         cell:SetPoint("TOPLEFT", host.grid, "TOPLEFT",
-            ROW_LABEL_W + 4 + column * (cellWidth + CELL_GAP),
-            -GRID_HEADER_H - row * (CELL_H + CELL_GAP))
+            LAYOUT.rowLabelW + column * (cellWidth + LAYOUT.cellGap),
+            -LAYOUT.gridHeaderH - row * rowStep)
     end
     for column, header in ipairs(host.mouseHeaders) do
         header:SetWidth(cellWidth)
         header:ClearAllPoints()
         header:SetPoint("TOPLEFT", host.grid, "TOPLEFT",
-            ROW_LABEL_W + 4 + (column - 1) * (cellWidth + CELL_GAP), 0)
+            LAYOUT.rowLabelW + (column - 1) * (cellWidth + LAYOUT.cellGap), -2)
     end
-    for row, label in ipairs(host.modifierLabels) do
-        label:ClearAllPoints()
-        label:SetPoint("TOPLEFT", host.grid, "TOPLEFT", 0,
-            -GRID_HEADER_H - (row - 1) * (CELL_H + CELL_GAP))
+    for row, key in ipairs(host.modifierLabels) do
+        local rowTop = LAYOUT.gridHeaderH + (row - 1) * rowStep
+        key:ClearAllPoints()
+        key:SetPoint("LEFT", host.grid, "TOPLEFT", 0, -(rowTop + LAYOUT.cellH / 2))
+        local band = host.rowBands[row]
+        band:ClearAllPoints()
+        band:SetPoint("TOPLEFT", host.grid, "TOPLEFT", -6, -(rowTop - LAYOUT.cellGap / 2))
+        band:SetSize(gridWidth + 12, rowStep)
     end
 
     host.lowerScroll:ClearAllPoints()
-    host.lowerScroll:SetPoint("TOPLEFT", host, "TOPLEFT", 0, -(44 + gridHeight + 12))
+    host.lowerScroll:SetPoint("TOPLEFT", host, "TOPLEFT", 0, -(panelHeight + 12))
     host.lowerScroll:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -16, 0)
-    host.searchBox:SetWidth(math.min(190, math.max(110, width - 300)))
-    host.resetAll:SetWidth(ButtonWidth(host.resetAll, S:ModuleText("cc", "resetAll"), 128, 24))
+    host.resetAll:SetWidth(ButtonWidth(host.resetAll, Text("resetAll"), 128, 24))
     host.boundCount:ClearAllPoints()
     host.boundCount:SetWidth(118)
     host.boundCount:SetPoint("RIGHT", host.resetAll, "LEFT", -12, 0)
     RefreshEditor(host)
 end
 
-local function UpdateInfoPanel(host)
-    local info = host.infoPanel
-    if not info then return end
-
-    local bindingText
-    for _, modifier in ipairs(modifiers) do
-        if modifier.modifier == selectedModifier then
-            for _, mouse in ipairs(mouseButtons) do
-                if mouse.button == selectedButton then
-                    bindingText = ButtonLabel(modifier, mouse)
-                    break
-                end
-            end
-            break
-        end
+-- what the Info Panel says for what the pointer is on (state nil: the page's how-to)
+local function InfoContent(host, state)
+    -- (nothing hovered: the box under How It Works stays empty)
+    if not state then return end
+    local choices = host.choices or {}
+    if state.kind == "cell" then
+        local value = AssignedValue(state.button, state.modifier)
+        return BindingLabel(state.button, state.modifier), nil,
+            Text("infoCellHint"), value and Text("infoUnbindTip") or nil
+    elseif state.kind == "none" then
+        return Text("noneUnbind"), nil, Text("infoNoneDesc")
+    elseif state.kind == "reset" then
+        return Text("resetAll"), host.boundCount:GetText(), Text("infoResetDesc")
     end
-    info.bindingValue:SetText(bindingText or L["Unbound"])
 
-    local selected = ns.ClickCasting.GetSpell(selectedButton, selectedModifier)
-    if selected == 0 then selected = nil end
-    local choice = FindChoice(SpellChoices(), selected)
+    local group = host.groupByName and host.groupByName[state.name]
+    if not group then return end
+    local choice = state.kind == "rank" and FindChoice(group.choices, state.value) or nil
+    local current = FindChoice(choices, AssignedValue(selectedButton, selectedModifier))
+    local title, meta = group.name, nil
     if choice then
-        local detail = choice.highestRank and L["Highest Rank"] or choice.rank
-        info.spellValue:SetText(detail and (choice.name .. " - " .. detail) or choice.name)
-    elseif selected then
-        info.spellValue:SetText(tostring(selected))
+        title = title .. " - " .. RankLabel(group, choice)
     else
-        info.spellValue:SetText(L["Unbound"])
+        local parts = {}
+        if group.lineName then parts[#parts + 1] = group.lineName end
+        if group.hasRanks then parts[#parts + 1] = Text("infoRanksLearned"):format(group.rankCount) end
+        if #parts > 0 then meta = table.concat(parts, ", ") end
     end
-    Panel.FitText(info.bindingValue, info.bindingValue:GetWidth(), 2)
-    Panel.FitText(info.spellValue, info.spellValue:GetWidth(), 2)
+
+    local isCurrent = current and (choice and current.value == choice.value
+        or not choice and current.name == group.name)
+    local desc
+    if isCurrent then
+        desc = Text("infoAssigned")
+    else
+        desc = Text("infoAssignTo")
+        if current then desc = desc .. " " .. Text("infoReplaces"):format(ChoiceText(current)) end
+    end
+    if choice then
+        desc = (choice.highestRank and Text("highestRankHint") or Text("infoExplicitRank")) .. "\n\n" .. desc
+    elseif group.desc then
+        desc = group.desc .. "\n\n" .. desc
+    end
+    local usedBy = host.usedBy and host.usedBy[group.name]
+    if usedBy then desc = desc .. "\n\n" .. Text("infoAlsoBound"):format(table.concat(usedBy, ", ")) end
+    return IconText(group.texture, title), meta, desc, Text("infoDragTip")
+end
+
+ShowInfo = function(host, state)
+    host.hoverState = state
+    local info = host.infoPanel
+    if not (info and info.title) then return end
+    local title, meta, desc, tip = InfoContent(host, state)
+    -- the hovered thing replaces How It Works
+    info.howHeading:SetShown(title == nil)
+    info.howText:SetShown(title == nil)
+    info.title:SetShown(title ~= nil)
+    info.desc:SetShown(title ~= nil)
+    info.title:SetText(title or "")
+    Panel.FitText(info.title, info.title:GetWidth(), 2)
+    info.meta:SetText(meta or "")
+    info.meta:SetShown(title ~= nil and meta ~= nil)
+    info.desc:ClearAllPoints()
+    info.desc:SetPoint("TOPLEFT", meta and info.meta or info.title, "BOTTOMLEFT", 0, meta and -6 or -8)
+    info.desc:SetPoint("RIGHT", info, "RIGHT", -LAYOUT.infoPad, 0)
+    info.desc:SetText(desc or "")
+    info.tip:SetText(tip or "")
+    info.tip:SetShown(tip ~= nil)
+    info.tipLine:SetShown(tip ~= nil)
 end
 
 RefreshEditor = function(host, infoPanel)
@@ -481,11 +740,11 @@ RefreshEditor = function(host, infoPanel)
     if infoPanel then host.infoPanel = infoPanel end
     local choices = SpellChoices()
     local groups = BuildGroups(choices)
+    host.choices = choices
     host.groupByName = {}
     for _, group in ipairs(groups) do host.groupByName[group.name] = group end
 
-    local selected = ns.ClickCasting.GetSpell(selectedButton, selectedModifier)
-    if selected == 0 then selected = nil end
+    local selected = AssignedValue(selectedButton, selectedModifier)
     local selectedChoice = FindChoice(choices, selected)
     local bindingKey = selectedButton .. ":" .. selectedModifier
     if host.lastBindingKey ~= bindingKey or host.lastAssignmentValue ~= selected then
@@ -496,136 +755,168 @@ RefreshEditor = function(host, infoPanel)
         host.lastBindingKey, host.lastAssignmentValue = bindingKey, selected
     end
 
+    local bound = 0
     for _, cell in ipairs(host.bindingCells) do
         local binding = cell.binding
-        local value = ns.ClickCasting.GetSpell(binding.button, binding.modifier)
-        if value == 0 then value = nil end
+        local value = AssignedValue(binding.button, binding.modifier)
+        if value then bound = bound + 1 end
         SetCell(cell, FindChoice(choices, value), value,
             binding.button == selectedButton and binding.modifier == selectedModifier)
     end
-
-    local selectedModifierInfo
-    for _, modifier in ipairs(modifiers) do
-        if modifier.modifier == selectedModifier then selectedModifierInfo = modifier break end
-    end
-    local selectedMouseInfo = mouseButtons[tonumber(selectedButton)]
-    host.bindingBadgeText:SetText(ButtonLabel(selectedModifierInfo, selectedMouseInfo))
-    host.bindingBadge:SetWidth(math.ceil(host.bindingBadgeText:GetUnboundedStringWidth()) + 16)
-    local bound = 0
-    for _, mouse in ipairs(mouseButtons) do
-        for _, modifier in ipairs(modifiers) do
-            local value = ns.ClickCasting.GetSpell(mouse.button, modifier.modifier)
-            if value and value ~= 0 then bound = bound + 1 end
-        end
-    end
     host.boundCount:SetText(L["%d / %d Bound"]:format(bound, 9))
-    LayoutChoices(host, groups)
-    UpdateInfoPanel(host)
+    LayoutChoices(host, groups, choices)
+    ShowInfo(host, host.hoverState)
 end
 
 local function SelectBinding(button, modifier)
     selectedButton, selectedModifier = button, modifier
 end
 
+local function InfoText(info, font, r, g, b)
+    local fs = info:CreateFontString(nil, "OVERLAY", font)
+    fs:SetJustifyH("LEFT")
+    if r then fs:SetTextColor(r, g, b) end
+    return fs
+end
+
 local function BuildInfoPanel(info)
     if not info then return end
 
-    info.categoryIcon = info:CreateTexture(nil, "ARTWORK")
-    info.categoryIcon:SetSize(40, 40)
-    info.categoryIcon:SetPoint("TOPLEFT", info, "TOPLEFT", 2, -2)
-    info.categoryIcon:SetTexture(CATEGORY_ICON)
-    info.categoryIcon:SetVertexColor(1, 0.78, 0.35, 1)
+    local pad = LAYOUT.infoPad
 
-    info.categoryTitle = info:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
-    info.categoryTitle:SetPoint("TOPLEFT", info.categoryIcon, "TOPRIGHT", 10, -3)
-    info.categoryTitle:SetText(S:ModuleText("cc", "title"))
+    -- how it works: shown until the pointer is on something, then replaced by that
+    info.howHeading = InfoText(info, "GameFontNormalLarge")
+    info.howHeading:SetPoint("TOPLEFT", info, "TOPLEFT", pad, -pad)
+    info.howHeading:SetText(Text("infoHowHeading"))
+    info.howText = InfoText(info, "GameFontHighlight", 0.85, 0.85, 0.85)
+    info.howText:SetPoint("TOPLEFT", info.howHeading, "BOTTOMLEFT", 0, -8)
+    info.howText:SetPoint("RIGHT", info, "RIGHT", -pad, 0)
+    info.howText:SetSpacing(3)
+    info.howText:SetText(Text("infoHowText"))
 
-    info.categoryName = info:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    info.categoryName:SetPoint("TOPLEFT", info.categoryTitle, "BOTTOMLEFT", 0, -4)
-    info.categoryName:SetText(S:ModuleText("cc", "infoCategory"))
+    -- what the pointer is on, as every other page's Info Panel: title, meta, text, tip
+    info.title = InfoText(info, "GameFontNormalLarge")
+    info.title:SetPoint("TOPLEFT", info, "TOPLEFT", pad, -pad)
+    info.title:SetPoint("RIGHT", info, "RIGHT", -pad, 0)
+    info.meta = InfoText(info, "GameFontHighlightSmall", 0.56, 0.53, 0.46)
+    info.meta:SetPoint("TOPLEFT", info.title, "BOTTOMLEFT", 0, -4)
+    info.meta:SetPoint("RIGHT", info, "RIGHT", -pad, 0)
+    info.desc = InfoText(info, "GameFontHighlight", 0.85, 0.85, 0.85)
+    info.desc:SetSpacing(3)
+    info.tipLine = info:CreateTexture(nil, "ARTWORK")
+    info.tipLine:SetHeight(1)
+    info.tipLine:SetColorTexture(0.65, 0.49, 0.27, 0.45)
+    info.tipLine:SetPoint("TOPLEFT", info.desc, "BOTTOMLEFT", 0, -10)
+    info.tipLine:SetPoint("RIGHT", info, "RIGHT", -pad, 0)
+    info.tip = InfoText(info, "GameFontNormalSmall", 0.81, 0.75, 0.63)
+    info.tip:SetPoint("TOPLEFT", info.tipLine, "BOTTOMLEFT", 0, -6)
+    info.tip:SetPoint("RIGHT", info, "RIGHT", -pad, 0)
+    info.tip:SetSpacing(2)
 
-    info.bindingHeading = info:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    info.bindingHeading:SetPoint("TOPLEFT", info, "TOPLEFT", 2, -54)
-    info.bindingHeading:SetText(S:ModuleText("cc", "infoBindingHeading"))
+    -- the saving note in a box of its own under the text, as Nameplates' lower boxes
+    -- (Panel.lua tab.previewFooter keeps the text box above it)
+    local box = CreateFrame("Frame", nil, info, "BackdropTemplate")
+    Panel.Box(box, 0.40)
+    box:SetHeight(LAYOUT.infoFooter)
+    box:SetPoint("BOTTOMLEFT", info, "BOTTOMLEFT", 0, 0)
+    box:SetPoint("BOTTOMRIGHT", info, "BOTTOMRIGHT", 0, 0)
+    info.summaryBox = box
+    info.savedHeading = InfoText(box, "GameFontNormal")
+    info.savedHeading:SetPoint("TOPLEFT", box, "TOPLEFT", pad, -pad)
+    info.savedHeading:SetText(Text("infoSavedHeading"))
+    info.savedHelp = InfoText(box, "GameFontHighlightSmall", 0.75, 0.75, 0.75)
+    info.savedHelp:SetPoint("TOPLEFT", info.savedHeading, "BOTTOMLEFT", 0, -8)
+    info.savedHelp:SetPoint("RIGHT", box, "RIGHT", -pad, 0)
+    info.savedHelp:SetText(Text("bindingSaved"))
+end
 
-    info.bindingValue = info:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    info.bindingValue:SetPoint("TOPLEFT", info.bindingHeading, "BOTTOMLEFT", 0, -4)
-    info.bindingValue:SetPoint("RIGHT", info, "RIGHT", -4, 0)
-    info.bindingValue:SetJustifyH("LEFT")
+local function BuildCell(host, grid, mouse, modifier)
+    local cell = CreateFrame("Button", nil, grid, "BackdropTemplate")
+    cell:SetHeight(LAYOUT.cellH)
+    cell:RegisterForClicks("LeftButtonUp", "RightButtonUp")
+    cell.Background = cell:CreateTexture(nil, "BACKGROUND")
+    cell.Background:SetPoint("TOPLEFT", 3, -3)
+    cell.Background:SetPoint("BOTTOMRIGHT", -3, 3)
+    cell.Background:SetColorTexture(0.025, 0.023, 0.02, 0.6)
+    cell.ActiveFill = cell:CreateTexture(nil, "BACKGROUND", nil, 1)
+    cell.ActiveFill:SetPoint("TOPLEFT", 3, -3)
+    cell.ActiveFill:SetPoint("BOTTOMRIGHT", -3, 3)
+    cell.ActiveFill:SetColorTexture(1, 0.73, 0.22, 0.16)
+    cell.ActiveFill:Hide()
+    cell.Hover = cell:CreateTexture(nil, "HIGHLIGHT")
+    cell.Hover:SetPoint("TOPLEFT", 3, -3)
+    cell.Hover:SetPoint("BOTTOMRIGHT", -3, 3)
+    cell.Hover:SetColorTexture(0.72, 0.54, 0.28, 0.16)
+    cell.edge = Panel.ThickEdge(cell)
 
-    info.spellHeading = info:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    info.spellHeading:SetPoint("TOPLEFT", info.bindingValue, "BOTTOMLEFT", 0, -12)
-    info.spellHeading:SetText(S:ModuleText("cc", "infoSpellHeading"))
+    cell.binding = { button = mouse.button, modifier = modifier.modifier }
+    cell.Icon = cell:CreateTexture(nil, "ARTWORK")
+    cell.Icon:SetSize(32, 32)
+    cell.Icon:SetPoint("LEFT", cell, "LEFT", 8, 0)
+    cell.Icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    cell.IconGlow = AddGlow(cell, 56)
+    cell.IconGlow:SetPoint("CENTER", cell.Icon, "CENTER")
 
-    info.spellValue = info:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    info.spellValue:SetPoint("TOPLEFT", info.spellHeading, "BOTTOMLEFT", 0, -4)
-    info.spellValue:SetPoint("RIGHT", info, "RIGHT", -4, 0)
-    info.spellValue:SetJustifyH("LEFT")
+    cell.AssignmentText = cell:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+    cell.AssignmentText:SetWordWrap(false)
+    cell.AssignmentDetail = cell:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    cell.AssignmentDetail:SetJustifyH("LEFT")
+    cell.AssignmentDetail:SetWordWrap(false)
 
-    local divider = info:CreateTexture(nil, "ARTWORK")
-    divider:SetPoint("TOPLEFT", info.spellValue, "BOTTOMLEFT", 0, -12)
-    divider:SetPoint("RIGHT", info, "RIGHT", -4, 0)
-    divider:SetHeight(1)
-    divider:SetColorTexture(0.55, 0.46, 0.32, 0.65)
-
-    info.helpHeading = info:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    info.helpHeading:SetPoint("TOPLEFT", divider, "BOTTOMLEFT", 0, -12)
-    info.helpHeading:SetText(S:ModuleText("cc", "infoHelpHeading"))
-
-    info.assignHelp = info:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    info.assignHelp:SetPoint("TOPLEFT", info.helpHeading, "BOTTOMLEFT", 0, -5)
-    info.assignHelp:SetPoint("RIGHT", info, "RIGHT", -4, 0)
-    info.assignHelp:SetText(S:ModuleText("cc", "editorHint") .. " " ..
-        S:ModuleText("cc", "chooseSpellHint"))
-    info.assignHelp:SetJustifyH("LEFT")
-    info.assignHelp:SetSpacing(2)
-
-    info.rankHeading = info:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    info.rankHeading:SetPoint("TOPLEFT", info.assignHelp, "BOTTOMLEFT", 0, -12)
-    info.rankHeading:SetText(S:ModuleText("cc", "infoRankHeading"))
-
-    info.rankHelp = info:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    info.rankHelp:SetPoint("TOPLEFT", info.rankHeading, "BOTTOMLEFT", 0, -5)
-    info.rankHelp:SetPoint("RIGHT", info, "RIGHT", -4, 0)
-    info.rankHelp:SetText(S:ModuleText("cc", "highestRankHint"))
-    info.rankHelp:SetJustifyH("LEFT")
-    info.rankHelp:SetSpacing(2)
-
-    info.savedHeading = info:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    info.savedHeading:SetPoint("TOPLEFT", info.rankHelp, "BOTTOMLEFT", 0, -12)
-    info.savedHeading:SetText(S:ModuleText("cc", "infoSavedHeading"))
-
-    info.savedHelp = info:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    info.savedHelp:SetPoint("TOPLEFT", info.savedHeading, "BOTTOMLEFT", 0, -5)
-    info.savedHelp:SetPoint("RIGHT", info, "RIGHT", -4, 0)
-    info.savedHelp:SetText(S:ModuleText("cc", "bindingSaved"))
-    info.savedHelp:SetJustifyH("LEFT")
-    info.savedHelp:SetSpacing(2)
+    cell:SetScript("OnClick", function(self, mouseButton)
+        ns.ButtonSound()
+        if mouseButton == "RightButton" then
+            ns.ClickCasting.SetSpell(self.binding.button, self.binding.modifier, 0)
+        else
+            SelectBinding(self.binding.button, self.binding.modifier)
+        end
+        RefreshEditor(host)
+    end)
+    cell:SetScript("OnEnter", function(self)
+        self.hovered = true
+        PaintEmptyCell(self)
+        ShowInfo(host, { kind = "cell", button = self.binding.button, modifier = self.binding.modifier })
+    end)
+    cell:SetScript("OnLeave", function(self)
+        self.hovered = nil
+        PaintEmptyCell(self)
+        ShowInfo(host, nil)
+    end)
+    cell:SetScript("OnReceiveDrag", function(self) DropCursorSpell(host, self) end)
+    return cell
 end
 
 local function BuildEditor(host, infoPanel)
     host.rankSelections = {}
     host.spellButtons = {}
     host.rankButtons = {}
+    host.tabHeaders = {}
     host.bindingCells = {}
     host.mouseHeaders = {}
     host.modifierLabels = {}
+    host.rowBands = {}
     host.infoPanel = infoPanel
     BuildInfoPanel(infoPanel)
 
-    local heading = host:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    heading:SetPoint("TOPLEFT", host, "TOPLEFT", 4, -4)
-    heading:SetText(S:ModuleText("cc", "assignmentHeading"))
+    local assignmentPanel = CreateFrame("Frame", nil, host, "BackdropTemplate")
+    Panel.Box(assignmentPanel, 0.32)
+    assignmentPanel:SetPoint("TOPLEFT", host, "TOPLEFT", 0, 0)
+    assignmentPanel:SetPoint("TOPRIGHT", host, "TOPRIGHT", 0, 0)
+    host.assignmentPanel = assignmentPanel
 
-    local boundCount = host:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+    local heading = assignmentPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
+    heading:SetPoint("TOPLEFT", assignmentPanel, "TOPLEFT", 12, -14)
+    heading:SetText(Text("assignmentHeading"))
+
+    local boundCount = assignmentPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
     boundCount:SetJustifyH("RIGHT")
     host.boundCount = boundCount
 
-    local reset = Panel.Plate(host, "GameFontHighlightSmall")
+    local reset = Panel.Plate(assignmentPanel, "GameFontHighlightSmall")
     reset:SetHeight(24)
     reset:SetWidth(140)
-    reset:SetPoint("TOPRIGHT", host, "TOPRIGHT", -2, -2)
-    SetButtonText(reset, S:ModuleText("cc", "resetAll"))
+    reset:SetPoint("TOPRIGHT", assignmentPanel, "TOPRIGHT", -12, -8)
+    SetButtonText(reset, Text("resetAll"))
     reset:SetScript("OnClick", function()
         ns.ButtonSound()
         for _, mouse in ipairs(mouseButtons) do
@@ -635,82 +926,41 @@ local function BuildEditor(host, infoPanel)
         end
         RefreshEditor(host)
     end)
+    reset:HookScript("OnEnter", function() ShowInfo(host, { kind = "reset" }) end)
+    reset:HookScript("OnLeave", function() ShowInfo(host, nil) end)
     host.resetAll = reset
 
-    local grid = CreateFrame("Frame", nil, host)
+    local grid = CreateFrame("Frame", nil, assignmentPanel)
     grid:SetSize(1, 1)
     host.grid = grid
 
-    local modifierHeader = host:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    modifierHeader:SetPoint("TOPLEFT", grid, "TOPLEFT", 4, 0)
-    modifierHeader:SetWidth(ROW_LABEL_W - 4)
-    modifierHeader:SetText(L["Modifier"])
-
     for column, mouse in ipairs(mouseButtons) do
-        local label = host:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
+        local label = grid:CreateFontString(nil, "OVERLAY", "GameFontNormal")
         label:SetJustifyH("CENTER")
         label:SetText(mouse.label)
         host.mouseHeaders[column] = label
     end
 
     for row, modifier in ipairs(modifiers) do
-        local label = host:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
-        label:SetSize(ROW_LABEL_W - 4, CELL_H)
-        label:SetJustifyH("LEFT")
-        label:SetText(modifier.label)
-        host.modifierLabels[row] = label
+        -- a faint band on every other row, for reading across
+        local band = grid:CreateTexture(nil, "BACKGROUND", nil, -2)
+        band:SetColorTexture(1, 0.9, 0.7, row % 2 == 1 and 0.035 or 0)
+        host.rowBands[row] = band
+
+        -- the modifier as a key cap
+        local key = CreateFrame("Frame", nil, grid, "BackdropTemplate")
+        Panel.Box(key, 0.42)
+        key:SetSize(LAYOUT.rowLabelW - 14, 24)
+        key.Text = key:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+        key.Text:SetPoint("LEFT", key, "LEFT", 4, 0)
+        key.Text:SetPoint("RIGHT", key, "RIGHT", -4, 0)
+        key.Text:SetJustifyH("CENTER")
+        key.Text:SetText(modifier.label)
+        Panel.FitText(key.Text, LAYOUT.rowLabelW - 22, 1)
+        host.modifierLabels[row] = key
 
         for column, mouse in ipairs(mouseButtons) do
-            local cell = CreateFrame("Button", nil, grid, "BackdropTemplate")
-            cell:SetHeight(CELL_H)
-            Panel.Box(cell, 0.5)
-            cell.Background = cell:CreateTexture(nil, "BACKGROUND")
-            cell.Background:SetAllPoints()
-            cell.Background:SetColorTexture(0.025, 0.023, 0.02, 0.45)
-            cell.ActiveFill = cell:CreateTexture(nil, "BACKGROUND", nil, 1)
-            cell.ActiveFill:SetAllPoints()
-            cell.ActiveFill:SetColorTexture(1, 0.73, 0.22, 0.16)
-            cell.ActiveFill:Hide()
-            cell.Hover = cell:CreateTexture(nil, "HIGHLIGHT")
-            cell.Hover:SetAllPoints()
-            cell.Hover:SetColorTexture(0.72, 0.54, 0.28, 0.16)
-            cell.edge = Panel.ThickEdge(cell)
-
-            cell.binding = { button = mouse.button, modifier = modifier.modifier }
-            cell.Icon = cell:CreateTexture(nil, "ARTWORK")
-            cell.Icon:SetSize(22, 22)
-            cell.Icon:SetPoint("TOPLEFT", cell, "TOPLEFT", 8, -8)
-            cell.Icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
-
-            cell.EmptyPlus = cell:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-            cell.EmptyPlus:SetPoint("TOPLEFT", cell, "TOPLEFT", 10, -8)
-            cell.EmptyPlus:SetText("+")
-
-            cell.ActiveDot = cell:CreateTexture(nil, "OVERLAY")
-            cell.ActiveDot:SetSize(7, 7)
-            cell.ActiveDot:SetPoint("TOPRIGHT", cell, "TOPRIGHT", -8, -8)
-            cell.ActiveDot:SetColorTexture(1, 0.73, 0.22, 1)
-            cell.ActiveDot:Hide()
-
-            cell.AssignmentText = cell:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-            cell.AssignmentText:SetPoint("BOTTOMLEFT", cell, "BOTTOMLEFT", 8, 19)
-            cell.AssignmentText:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -8, 19)
-            cell.AssignmentText:SetJustifyH("LEFT")
-            cell.AssignmentText:SetWordWrap(false)
-
-            cell.AssignmentDetail = cell:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-            cell.AssignmentDetail:SetPoint("BOTTOMLEFT", cell, "BOTTOMLEFT", 8, 5)
-            cell.AssignmentDetail:SetPoint("BOTTOMRIGHT", cell, "BOTTOMRIGHT", -8, 5)
-            cell.AssignmentDetail:SetJustifyH("LEFT")
-            cell.AssignmentDetail:SetWordWrap(false)
-
-            cell:SetScript("OnClick", function(self)
-                SelectBinding(self.binding.button, self.binding.modifier)
-                ns.ButtonSound()
-                RefreshEditor(host)
-            end)
-            cell:SetScript("OnReceiveDrag", function(self) DropCursorSpell(host, self) end)
-            host.bindingCells[(row - 1) * 3 + column] = cell
+            host.bindingCells[(row - 1) * 3 + column] = BuildCell(host, grid, mouse, modifier)
         end
     end
 
@@ -727,58 +977,52 @@ local function BuildEditor(host, infoPanel)
     host.spellPanel = spellPanel
 
     local spellHeading = spellPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    spellHeading:SetPoint("TOPLEFT", spellPanel, "TOPLEFT", 12, -9)
-    spellHeading:SetText(L["Choose Spell"])
-
-    local badge = CreateFrame("Frame", nil, spellPanel, "BackdropTemplate")
-    badge:SetHeight(22)
-    Panel.Box(badge, 0.42)
-    host.bindingBadge = badge
-    local badgeText = badge:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
-    badgeText:SetPoint("LEFT", badge, "LEFT", 8, 0)
-    badgeText:SetPoint("RIGHT", badge, "RIGHT", -8, 0)
-    badgeText:SetJustifyH("CENTER")
-    host.bindingBadgeText = badgeText
-    badge:SetPoint("LEFT", spellHeading, "RIGHT", 8, 0)
-
-    local search = CreateFrame("EditBox", nil, spellPanel, "SearchBoxTemplate")
-    search:SetHeight(22)
-    search:SetPoint("TOPRIGHT", spellPanel, "TOPRIGHT", -12, -7)
-    search:SetAutoFocus(false)
-    if search.Instructions then search.Instructions:SetText(L["Search spells"]) end
-    host.searchBox = search
+    spellHeading:SetPoint("TOPLEFT", spellPanel, "TOPLEFT", 12, -14)
+    spellHeading:SetJustifyH("LEFT")
+    host.spellHeading = spellHeading
 
     local noneButton = Panel.Plate(spellPanel, "GameFontHighlightSmall")
-    noneButton:SetHeight(SPELL_BUTTON_H)
+    noneButton:SetHeight(24)
+    noneButton:SetPoint("TOPRIGHT", spellPanel, "TOPRIGHT", -12, -8)
     noneButton:SetScript("OnClick", function()
         host.selectedSpellName = nil
         ns.ButtonSound()
         ns.ClickCasting.SetSpell(selectedButton, selectedModifier, 0)
         RefreshEditor(host)
     end)
+    noneButton:HookScript("OnEnter", function() ShowInfo(host, { kind = "none" }) end)
+    noneButton:HookScript("OnLeave", function() ShowInfo(host, nil) end)
     host.noneButton = noneButton
 
-    local empty = spellPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    empty:SetText(L["No spells found"])
-    empty:Hide()
-    host.empty = empty
+    local divider = spellPanel:CreateTexture(nil, "ARTWORK")
+    divider:SetHeight(1)
+    divider:SetColorTexture(0.65, 0.49, 0.27, 0.45)
+    host.stripDivider = divider
 
-    local rankPanel = CreateFrame("Frame", nil, content, "BackdropTemplate")
-    Panel.Box(rankPanel, 0.34)
-    rankPanel:Hide()
-    host.rankPanel = rankPanel
+    -- the selected slot's spell, large, with its ranks
+    local strip = CreateFrame("Frame", nil, spellPanel)
+    strip:SetHeight(LAYOUT.stripIcon)
+    host.selectedStrip = strip
+    strip.Slot = CreateFrame("Frame", nil, strip, "BackdropTemplate")
+    Panel.Box(strip.Slot, 0.5)
+    strip.Slot:SetSize(LAYOUT.stripIcon, LAYOUT.stripIcon)
+    strip.Slot:SetPoint("TOPLEFT", strip, "TOPLEFT", 12, 0)
+    strip.Icon = strip.Slot:CreateTexture(nil, "ARTWORK")
+    strip.Icon:SetPoint("TOPLEFT", 3, -3)
+    strip.Icon:SetPoint("BOTTOMRIGHT", -3, 3)
+    strip.Icon:SetTexCoord(0.07, 0.93, 0.07, 0.93)
+    strip.Glow = AddGlow(strip, LAYOUT.stripIcon * 1.75)
+    strip.Glow:SetPoint("CENTER", strip.Slot, "CENTER")
+    strip.Name = strip:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
+    strip.Name:SetPoint("TOPLEFT", strip, "TOPLEFT", 12 + LAYOUT.stripIcon + 10, -2)
+    strip.Name:SetJustifyH("LEFT")
+    strip.Name:SetWordWrap(false)
+    strip.Sub = strip:CreateFontString(nil, "OVERLAY", "GameFontHighlightSmall")
+    strip.Sub:SetPoint("TOPLEFT", strip.Name, "BOTTOMLEFT", 0, -4)
+    strip.Sub:SetJustifyH("LEFT")
+    strip.Sub:SetWordWrap(false)
+    strip.Sub:SetTextColor(0.65, 0.62, 0.55)
 
-    local rankTitle = rankPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    rankTitle:SetPoint("TOPLEFT", rankPanel, "TOPLEFT", 12, -9)
-    host.rankTitle = rankTitle
-
-    local rankSpellName = rankPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
-    rankSpellName:SetPoint("LEFT", rankTitle, "RIGHT", 6, 0)
-    host.rankSpellName = rankSpellName
-
-    search:HookScript("OnTextChanged", function()
-        if host.bindingCells then RefreshEditor(host) end
-    end)
     host:SetScript("OnSizeChanged", function() LayoutEditor(host) end)
     LayoutEditor(host)
     RefreshEditor(host)

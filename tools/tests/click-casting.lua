@@ -100,11 +100,38 @@ do
     local choices = ns.ClickCasting.SpellChoices()
     local byValue = {}
     for _, choice in ipairs(choices) do byValue[choice[1]] = choice end
-    assert(#choices == 5 and choices[1][1] == 0 and choices[1][2] == "None")
+    assert(#choices == 9 and choices[1][1] == 0 and choices[1][2] == "None", "None, the spells, then the four default actions")
     assert(byValue[104][2] == "Flash Heal" and byValue[104].texture == 1104)
     assert(byValue[101][2] == "Renew (Rank 2)" and byValue[101].texture == 1101)
     assert(byValue["highest:Renew"][2] == "Renew (Highest Rank)")
     assert(byValue["highest:Flash Heal"][2] == "Flash Heal (Highest Rank)")
+end
+
+do
+    local _, ns = makeAddon()
+    local expected = { target = "target", menu = "togglemenu", focus = "focus", assist = "assist" }
+    for id, clickType in pairs(expected) do
+        local frame = { attributes = { ["shift-spell1"] = "Old" } }
+        function frame:SetAttribute(key, value) self.attributes[key] = value end
+        ns.ClickCasting.SetSpell("1", "shift", "action:" .. id)
+        ns.ClickCasting.RegisterFrame(frame)
+        assert(frame.attributes["shift-type1"] == clickType and frame.attributes["shift-spell1"] == nil,
+            "the " .. id .. " action sets the " .. clickType .. " click type")
+    end
+    assert(not pcall(ns.ClickCasting.SetSpell, "1", "shift", "action:nonsense"), "unknown actions are refused")
+end
+
+do
+    local _, ns = makeAddon()
+    local frame = { attributes = {} }
+    function frame:SetAttribute(key, value) self.attributes[key] = value end
+    ns.ClickCasting.SetSpell("2", "ctrl", "action:menu")
+    ns.ClickCasting.RegisterFrame(frame)
+    ns.ClickCasting.SetSpell("2", "ctrl", 101)
+    assert(frame.attributes["ctrl-type2"] == "spell" and frame.attributes["ctrl-spell2"] == 101,
+        "changing an action to a spell switches the click type back")
+    ns.ClickCasting.SetSpell("2", "ctrl", 0)
+    assert(frame.attributes["ctrl-type2"] == nil, "unbinding an action clears its click type")
 end
 
 do

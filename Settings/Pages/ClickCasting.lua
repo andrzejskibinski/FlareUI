@@ -11,6 +11,7 @@ S:Module{
             key = "settings",
             wide = true,
             preview = true,
+            previewFooter = 78,   -- (ClickCastingEditor LAYOUT.infoFooter)
             custom = function(host, previewHost) ns.ClickCastingEditor.Build(host, previewHost) end,
             refresh = function(host, previewHost) ns.ClickCastingEditor.Refresh(host, previewHost) end,
         },

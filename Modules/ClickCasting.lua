@@ -7,6 +7,20 @@ ns.ClickCasting = ClickCasting
 local MODIFIERS = { "shift", "ctrl", "alt" }
 local MOUSE_BUTTONS = { "1", "2", "3" }
 local HIGHEST_RANK_PREFIX = "highest:"
+local ACTION_PREFIX = "action:"
+-- the unit frame's own clicks, as secure click types (type = the secure "type" attribute)
+local ACTIONS = {
+    { id = "target", type = "target", name = L["Target Unit"], desc = L["Targets the unit you click."],
+      texture = "Interface\\Icons\\Ability_Marksmanship" },
+    { id = "menu", type = "togglemenu", name = L["Open Menu"], desc = L["Opens the unit's right-click menu."],
+      texture = "Interface\\Icons\\INV_Misc_Note_01" },
+    { id = "focus", type = "focus", name = L["Set Focus"], desc = L["Sets the unit you click as your focus."],
+      texture = "Interface\\Icons\\Ability_Hunter_MarkedForDeath" },
+    { id = "assist", type = "assist", name = L["Assist"], desc = L["Targets what the unit you click is targeting."],
+      texture = "Interface\\Icons\\Ability_Warrior_Charge" },
+}
+local ACTION_BY_VALUE = {}
+for _, action in ipairs(ACTIONS) do ACTION_BY_VALUE[ACTION_PREFIX .. action.id] = action end
 local registered = {}
 local applied = setmetatable({}, { __mode = "k" })
 local pending
@@ -46,9 +60,10 @@ local function ApplyFrame(frame)
             local spell = type(selection) == "number" and selection
                 or type(selection) == "string" and selection:match("^" .. HIGHEST_RANK_PREFIX .. "(.+)$")
             local key = button .. modifier
-            if spell then
-                frame:SetAttribute(modifier .. "-type" .. button, "spell")
-                frame:SetAttribute(modifier .. "-spell" .. button, spell)
+            local action = type(selection) == "string" and ACTION_BY_VALUE[selection]
+            if spell or action then
+                frame:SetAttribute(modifier .. "-type" .. button, action and action.type or "spell")
+                frame:SetAttribute(modifier .. "-spell" .. button, spell or nil)
                 if not owned then
                     owned = {}
                     applied[frame] = owned
@@ -79,6 +94,8 @@ function ClickCasting.SetSpell(button, modifier, selection)
     local valid = selection == nil
     if type(selection) == "number" then
         valid = C_ClickBindings.CanSpellBeClickBound(selection)
+    elseif type(selection) == "string" and ACTION_BY_VALUE[selection] then
+        valid = true
     elseif type(selection) == "string" and selection:match("^" .. HIGHEST_RANK_PREFIX .. ".+$") then
         for _, choice in ipairs(ClickCasting.SpellChoices()) do
             if choice[1] == selection then valid = true break end
@@ -110,12 +127,15 @@ function ClickCasting.SpellChoices()
                         local rank = C_Spell.GetSpellSubtext(spellID)
                         local label = name
                         if type(rank) == "string" and rank ~= "" then label = label .. " (" .. rank .. ")" end
+                        -- (line, lineName, order: the spellbook tab and place, for the editor's groups)
+                        local order = lineInfo.itemIndexOffset + offset
                         spells[#spells + 1] = {
                             spellID,
                             label,
                             name = name,
                             rank = rank,
                             texture = C_Spell.GetSpellTexture(spellID),
+                            line = line, lineName = lineInfo.name, order = order,
                         }
                         if not seenNames[name] then
                             seenNames[name] = true
@@ -125,6 +145,7 @@ function ClickCasting.SpellChoices()
                                 name = name,
                                 highestRank = true,
                                 texture = C_Spell.GetSpellTexture(spellID),
+                                line = line, lineName = lineInfo.name, order = order,
                             }
                         end
                     end
@@ -140,6 +161,17 @@ function ClickCasting.SpellChoices()
 
     local choices = { { 0, L["None"] } }
     for _, spell in ipairs(spells) do choices[#choices + 1] = spell end
+    -- the default actions come first, in a General group of their own (line 0)
+    for index, action in ipairs(ACTIONS) do
+        choices[#choices + 1] = {
+            ACTION_PREFIX .. action.id,
+            action.name,
+            name = action.name,
+            texture = action.texture,
+            action = true, desc = action.desc,
+            line = 0, lineName = L["General"], order = index,
+        }
+    end
     return choices
 end
 

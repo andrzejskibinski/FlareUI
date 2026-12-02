@@ -8,7 +8,9 @@ local mouseButtons = {
     { button = "3", key = "Middle", label = L["Middle Click"] },
     { button = "2", key = "Right", label = L["Right Click"] },
 }
+-- (No Key first: the plain click, which replaces the frame's own target or menu)
 local modifiers = {
+    { key = "", label = L["No Key"], modifier = "none" },
     { key = "Shift", label = L["Shift"], modifier = "shift" },
     { key = "Control", label = L["Control"], modifier = "ctrl" },
     { key = "Alt", label = L["Alt"], modifier = "alt" },
@@ -20,6 +22,8 @@ local LAYOUT = {
     rowLabelW = 76, cellH = 48, cellGap = 6, gridHeaderH = 24, gridTop = 40,
     spellH = 38, spellIcon = 26, spellIconSelected = 30, rankH = 26, gap = 8,
     tabLabelW = 104, inlineLabelMin = 420, headingH = 40, stripIcon = 36, infoPad = 14, infoFooter = 78,
+    -- (the replaced-default warning: on the slot and in the Info Panel)
+    warnIcon = "Interface\\DialogFrame\\UI-Dialog-Icon-AlertNew",
 }
 local GOLD = { 1, 0.82, 0.28 }
 local BRONZE = { 0.65, 0.49, 0.27 }
@@ -30,6 +34,7 @@ local RefreshEditor, ShowInfo
 local function Text(key) return S:ModuleText("cc", key) end
 
 local function ButtonLabel(modifier, mouse)
+    if modifier.modifier == "none" then return mouse.label end
     return L[modifier.key .. " + " .. mouse.key .. " Click"]
 end
 
@@ -565,10 +570,12 @@ local function LayoutChoices(host, groups, choices)
     host.lowerScroll:UpdateScrollChildRect()
 end
 
--- an empty slot: "Unbound" in grey, "+ Assign" in gold under the pointer
+-- an empty slot: "Unbound" (or a plain click's default action) in grey, "+ Assign" in gold under the pointer
 local function PaintEmptyCell(cell)
     if not cell.empty then return end
-    cell.AssignmentText:SetText(cell.hovered and Text("assignHover") or L["Unbound"])
+    local default = ns.ClickCasting.DefaultAction(cell.binding.button, cell.binding.modifier)
+    local rest = default and Text("defaultSlot"):format(default.name) or L["Unbound"]
+    cell.AssignmentText:SetText(cell.hovered and Text("assignHover") or rest)
     if cell.hovered then
         cell.AssignmentText:SetTextColor(GOLD[1], GOLD[2], GOLD[3])
     else
@@ -585,6 +592,10 @@ local function SetCell(cell, choice, value, active)
     cell.Icon:SetTexture(choice and choice.texture or 134400)
     cell.Icon:SetShown(value ~= nil)
     cell.IconGlow:SetShown(active and value ~= nil)
+    -- a plain Left or Right click bound to a spell: its target or menu is gone (warning at the right)
+    local overridden = value ~= nil and ns.ClickCasting.DefaultAction(cell.binding.button, cell.binding.modifier) ~= nil
+    cell.Warning:SetShown(overridden)
+    local right = overridden and -30 or -8
 
     local text, detail = cell.AssignmentText, cell.AssignmentDetail
     text:ClearAllPoints()
@@ -606,19 +617,19 @@ local function SetCell(cell, choice, value, active)
     text:SetText(choice and choice.name or tostring(value))
     local hasDetail = rank ~= nil and rank ~= ""
     text:SetPoint("LEFT", cell.Icon, "RIGHT", 8, hasDetail and 7 or 0)
-    text:SetPoint("RIGHT", cell, "RIGHT", -8, 0)
+    text:SetPoint("RIGHT", cell, "RIGHT", right, 0)
     detail:SetText(rank or "")
     detail:SetShown(hasDetail)
     if hasDetail then
         detail:SetPoint("LEFT", cell.Icon, "RIGHT", 8, -8)
-        detail:SetPoint("RIGHT", cell, "RIGHT", -8, 0)
+        detail:SetPoint("RIGHT", cell, "RIGHT", right, 0)
     end
-    Panel.FitText(text, cell:GetWidth() - 56, 1)
+    Panel.FitText(text, cell:GetWidth() - 48 + right, 1)
 end
 
 local function LayoutEditor(host)
     local width = host:GetWidth()
-    local gridHeight = LAYOUT.gridHeaderH + 3 * LAYOUT.cellH + 2 * LAYOUT.cellGap
+    local gridHeight = LAYOUT.gridHeaderH + #modifiers * LAYOUT.cellH + (#modifiers - 1) * LAYOUT.cellGap
     local gridWidth = width - 24
     local panelHeight = LAYOUT.gridTop + gridHeight + 12
     host.assignmentPanel:SetHeight(panelHeight)
@@ -658,9 +669,6 @@ local function LayoutEditor(host)
     host.lowerScroll:SetPoint("TOPLEFT", host, "TOPLEFT", 0, -(panelHeight + 12))
     host.lowerScroll:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", -16, 0)
     host.resetAll:SetWidth(ButtonWidth(host.resetAll, Text("resetAll"), 128, 24))
-    host.boundCount:ClearAllPoints()
-    host.boundCount:SetWidth(118)
-    host.boundCount:SetPoint("RIGHT", host.resetAll, "LEFT", -12, 0)
     RefreshEditor(host)
 end
 
@@ -671,12 +679,22 @@ local function InfoContent(host, state)
     local choices = host.choices or {}
     if state.kind == "cell" then
         local value = AssignedValue(state.button, state.modifier)
+        local desc = Text("infoCellHint")
+        local default = ns.ClickCasting.DefaultAction(state.button, state.modifier)
+        -- replaced: what is lost and how to get it back, first, with the slot's warning icon, in
+        -- orange; still empty: what binding it would replace
+        if default and value then
+            desc = "|T" .. LAYOUT.warnIcon .. ":16:16|t |cffff9933"
+                .. Text("infoDefaultLost"):format(default.name) .. "|r\n\n" .. desc
+        elseif default then
+            desc = desc .. "\n\n" .. Text("infoDefaultNote"):format(default.name)
+        end
         return BindingLabel(state.button, state.modifier), nil,
-            Text("infoCellHint"), value and Text("infoUnbindTip") or nil
+            desc, value and Text("infoUnbindTip") or nil
     elseif state.kind == "none" then
         return Text("noneUnbind"), nil, Text("infoNoneDesc")
     elseif state.kind == "reset" then
-        return Text("resetAll"), host.boundCount:GetText(), Text("infoResetDesc")
+        return Text("resetAll"), nil, Text("infoResetDesc")
     end
 
     local group = host.groupByName and host.groupByName[state.name]
@@ -700,7 +718,10 @@ local function InfoContent(host, state)
         desc = Text("infoAssigned")
     else
         desc = Text("infoAssignTo")
-        if current then desc = desc .. " " .. Text("infoReplaces"):format(ChoiceText(current)) end
+        -- (an empty plain click still replaces its default: target or menu)
+        local default = not current and ns.ClickCasting.DefaultAction(selectedButton, selectedModifier)
+        if current then desc = desc .. " " .. Text("infoReplaces"):format(ChoiceText(current))
+        elseif default then desc = desc .. " " .. Text("infoReplaces"):format(default.name) end
     end
     if choice then
         desc = (choice.highestRank and Text("highestRankHint") or Text("infoExplicitRank")) .. "\n\n" .. desc
@@ -755,15 +776,12 @@ RefreshEditor = function(host, infoPanel)
         host.lastBindingKey, host.lastAssignmentValue = bindingKey, selected
     end
 
-    local bound = 0
     for _, cell in ipairs(host.bindingCells) do
         local binding = cell.binding
         local value = AssignedValue(binding.button, binding.modifier)
-        if value then bound = bound + 1 end
         SetCell(cell, FindChoice(choices, value), value,
             binding.button == selectedButton and binding.modifier == selectedModifier)
     end
-    host.boundCount:SetText(L["%d / %d Bound"]:format(bound, 9))
     LayoutChoices(host, groups, choices)
     ShowInfo(host, host.hoverState)
 end
@@ -857,6 +875,12 @@ local function BuildCell(host, grid, mouse, modifier)
     cell.IconGlow = AddGlow(cell, 56)
     cell.IconGlow:SetPoint("CENTER", cell.Icon, "CENTER")
 
+    cell.Warning = cell:CreateTexture(nil, "OVERLAY")
+    cell.Warning:SetSize(18, 18)
+    cell.Warning:SetPoint("RIGHT", cell, "RIGHT", -8, 0)
+    cell.Warning:SetTexture(LAYOUT.warnIcon)
+    cell.Warning:Hide()
+
     cell.AssignmentText = cell:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
     cell.AssignmentText:SetWordWrap(false)
     cell.AssignmentDetail = cell:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
@@ -908,9 +932,6 @@ local function BuildEditor(host, infoPanel)
     heading:SetPoint("TOPLEFT", assignmentPanel, "TOPLEFT", 12, -14)
     heading:SetText(Text("assignmentHeading"))
 
-    local boundCount = assignmentPanel:CreateFontString(nil, "OVERLAY", "GameFontDisableSmall")
-    boundCount:SetJustifyH("RIGHT")
-    host.boundCount = boundCount
 
     local reset = Panel.Plate(assignmentPanel, "GameFontHighlightSmall")
     reset:SetHeight(24)

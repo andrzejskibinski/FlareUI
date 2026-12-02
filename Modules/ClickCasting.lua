@@ -4,7 +4,9 @@ local L = ns.L
 local ClickCasting = {}
 ns.ClickCasting = ClickCasting
 
-local MODIFIERS = { "shift", "ctrl", "alt" }
+-- "none": the plain click (its "type1" comes before the frames' own "*type1", so clearing it gives
+-- target and menu back)
+local MODIFIERS = { "none", "shift", "ctrl", "alt" }
 local MOUSE_BUTTONS = { "1", "2", "3" }
 local HIGHEST_RANK_PREFIX = "highest:"
 local ACTION_PREFIX = "action:"
@@ -60,23 +62,32 @@ local function ApplyFrame(frame)
             local spell = type(selection) == "number" and selection
                 or type(selection) == "string" and selection:match("^" .. HIGHEST_RANK_PREFIX .. "(.+)$")
             local key = button .. modifier
+            local prefix = modifier == "none" and "" or modifier .. "-"
             local action = type(selection) == "string" and ACTION_BY_VALUE[selection]
             if spell or action then
-                frame:SetAttribute(modifier .. "-type" .. button, action and action.type or "spell")
-                frame:SetAttribute(modifier .. "-spell" .. button, spell or nil)
+                frame:SetAttribute(prefix .. "type" .. button, action and action.type or "spell")
+                frame:SetAttribute(prefix .. "spell" .. button, spell or nil)
                 if not owned then
                     owned = {}
                     applied[frame] = owned
                 end
                 owned[key] = true
             elseif owned and owned[key] then
-                frame:SetAttribute(modifier .. "-type" .. button, nil)
-                frame:SetAttribute(modifier .. "-spell" .. button, nil)
+                frame:SetAttribute(prefix .. "type" .. button, nil)
+                frame:SetAttribute(prefix .. "spell" .. button, nil)
                 owned[key] = nil
             end
         end
     end
     if owned and not next(owned) then applied[frame] = nil end
+end
+
+-- what a plain click does with nothing bound: the unit frames' own "*type1" / "*type2" (Flag
+-- Carriers' right click focuses instead). The editor shows it and warns before it is replaced.
+local DEFAULT_CLICKS = { ["1"] = "target", ["2"] = "menu" }
+function ClickCasting.DefaultAction(button, modifier)
+    if modifier ~= "none" or not DEFAULT_CLICKS[button] then return end
+    return ACTION_BY_VALUE[ACTION_PREFIX .. DEFAULT_CLICKS[button]]
 end
 
 function ClickCasting.GetSpell(button, modifier)
@@ -87,7 +98,7 @@ function ClickCasting.SetSpell(button, modifier, selection)
     if button ~= "1" and button ~= "2" and button ~= "3" then
         error("Unknown click-casting mouse button: " .. tostring(button), 2)
     end
-    if modifier ~= "shift" and modifier ~= "ctrl" and modifier ~= "alt" then
+    if modifier ~= "none" and modifier ~= "shift" and modifier ~= "ctrl" and modifier ~= "alt" then
         error("Unknown click-casting modifier: " .. tostring(modifier), 2)
     end
     if selection == 0 then selection = nil end

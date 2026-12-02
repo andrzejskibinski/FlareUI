@@ -69,6 +69,13 @@ local function NewEditor()
     return t
 end
 
+-- the grid cell for one binding (not its place in the grid: rows can be added)
+local function Cell(t, button, modifier)
+    for _, cell in ipairs(t.host.bindingCells) do
+        if cell.binding.button == button and cell.binding.modifier == modifier then return cell end
+    end
+end
+
 local function SpellButton(t, name)
     for _, button in ipairs(t.host.spellButtons) do
         if button:IsShown() and button.group and button.group.name == name then return button end
@@ -110,13 +117,77 @@ case("the selected binding sits in its own box below the text box", function()
     assert(t.info.summaryBox:GetHeight() == 78)
 end)
 
-case("the grid holds nine slots in left, middle, right column order", function()
+case("the grid holds twelve slots in left, middle, right column order", function()
     local t = NewEditor()
-    assert(#t.host.bindingCells == 9)
+    assert(#t.host.bindingCells == 12)
     assert(t.host.mouseHeaders[1]:GetText() == "Left Click"
         and t.host.mouseHeaders[2]:GetText() == "Middle Click"
         and t.host.mouseHeaders[3]:GetText() == "Right Click")
     assert(t.host.grid:GetParent() == t.host.assignmentPanel)
+end)
+
+case("the No Key row comes first and names plain clicks", function()
+    local t = NewEditor()
+    assert(t.host.modifierLabels[1].Text:GetText() == "No Key")
+    assert(t.host.bindingCells[1].binding.modifier == "none")
+    t.cc.SetSpell("2", "none", 103)
+    Cell(t, "2", "none"):RunScript("OnEnter")
+    assert(t.info.title:GetText() == "Right Click")
+    Cell(t, "2", "none"):RunScript("OnLeave")
+    Cell(t, "2", "none"):Click()
+    assert(Contains(t.host.spellHeading:GetText(), "Right Click"))
+end)
+
+case("empty plain Left and Right slots show their default action", function()
+    local t = NewEditor()
+    assert(Cell(t, "1", "none").AssignmentText:GetText() == "Target Unit (Default)")
+    assert(Cell(t, "2", "none").AssignmentText:GetText() == "Open Menu (Default)")
+    assert(Cell(t, "3", "none").AssignmentText:GetText() == "Unbound", "middle click has no default")
+    assert(Cell(t, "1", "shift").AssignmentText:GetText() == "Unbound")
+end)
+
+case("an empty plain slot notes the default a spell would override", function()
+    local t = NewEditor()
+    Cell(t, "2", "none"):RunScript("OnEnter")
+    local text = t.info.desc:GetText()
+    assert(Contains(text, "Default action: Open Menu. Binding a spell here overrides it."))
+    assert(not Contains(text, "|T"), "no warning icon while the default still works")
+end)
+
+case("a bound plain slot warns exactly what is lost and how to restore it", function()
+    local t = NewEditor()
+    t.cc.SetSpell("1", "none", 103)
+    t.ns.ClickCastingEditor.Refresh(t.host)
+    Cell(t, "1", "none"):RunScript("OnEnter")
+    local text = t.info.desc:GetText()
+    assert(text:find("^|TInterface\\DialogFrame\\UI%-Dialog%-Icon%-AlertNew:16:16|t "),
+        "the warning leads, with the slot's warning icon")
+    assert(Contains(text, "The default action, Target Unit, is overridden. Choose None or right-click the slot to restore it."))
+end)
+
+case("modified slots have no default to warn about, and spells name what they replace", function()
+    local t = NewEditor()
+    Cell(t, "1", "shift"):RunScript("OnEnter")
+    assert(not Contains(t.info.desc:GetText(), "Default action"), "modified slots have no default")
+    Cell(t, "1", "shift"):RunScript("OnLeave")
+    Cell(t, "1", "none"):Click()
+    SpellButton(t, "Renew"):RunScript("OnEnter")
+    assert(Contains(t.info.desc:GetText(), "Replaces Target Unit."))
+end)
+
+case("a spell on a plain Left or Right click shows a warning icon", function()
+    local t = NewEditor()
+    t.cc.SetSpell("1", "none", 103)
+    t.cc.SetSpell("3", "none", 103)
+    t.cc.SetSpell("1", "shift", 103)
+    t.ns.ClickCastingEditor.Refresh(t.host)
+    assert(Cell(t, "1", "none").Warning:IsShown(), "the default target is replaced")
+    assert(not Cell(t, "2", "none").Warning:IsShown(), "an empty slot keeps its default")
+    assert(not Cell(t, "3", "none").Warning:IsShown(), "middle click has no default")
+    assert(not Cell(t, "1", "shift").Warning:IsShown(), "modified clicks have no default")
+    t.cc.SetSpell("1", "none", nil)
+    t.ns.ClickCastingEditor.Refresh(t.host)
+    assert(not Cell(t, "1", "none").Warning:IsShown(), "unbinding gives the default back")
 end)
 
 case("spells are grouped by spellbook tab in spellbook order", function()
@@ -138,7 +209,7 @@ case("default actions sit first under General and can be assigned to a slot", fu
     assert(menu and menu.group.line == 0)
     menu:Click()
     assert(t.cc.GetSpell("1", "shift") == "action:menu")
-    assert(t.host.bindingCells[1].AssignmentText:GetText() == "Open Menu")
+    assert(Cell(t, "1", "shift").AssignmentText:GetText() == "Open Menu")
     assert(t.host.selectedStrip.Name:GetText() == "Open Menu" and ShownRankButtons(t) == 0)
 end)
 
@@ -159,21 +230,21 @@ end)
 case("hovering a slot describes it, leaving empties the hover area", function()
     local t = NewEditor()
     t.cc.SetSpell("3", "ctrl", 103)
-    t.host.bindingCells[5]:RunScript("OnEnter")
+    Cell(t, "3", "ctrl"):RunScript("OnEnter")
     assert(t.info.title:IsShown() and t.info.title:GetText() == "Control + Middle Click")
     assert(not t.info.meta:IsShown(), "the slot's own spell is not repeated")
     assert(Contains(t.info.tip:GetText(), "Right-click"), "a bound slot mentions right-click to unbind")
     assert(not t.info.howHeading:IsShown() and not t.info.howText:IsShown(),
         "the hovered slot replaces How It Works")
-    t.host.bindingCells[5]:RunScript("OnLeave")
+    Cell(t, "3", "ctrl"):RunScript("OnLeave")
     assert(not t.info.title:IsShown() and t.info.howText:IsShown())
 end)
 
 case("hovering a spell says which slot it goes to and what it replaces", function()
     local t = NewEditor()
-    t.host.bindingCells[1]:Click()
+    Cell(t, "1", "shift"):Click()
     t.cc.SetSpell("1", "shift", 103)
-    t.host.bindingCells[1]:Click()
+    Cell(t, "1", "shift"):Click()
     local renew = SpellButton(t, "Renew")
     renew:RunScript("OnEnter")
     assert(Contains(t.info.title:GetText(), "Renew"))
@@ -195,7 +266,7 @@ case("hovering None and Reset All explains them", function()
         and t.info.desc:GetText() == "Unbinds the selected slot.")
     t.host.noneButton:RunScript("OnLeave")
     t.host.resetAll:RunScript("OnEnter")
-    assert(t.info.title:GetText() == "Reset All Slots" and t.info.meta:GetText() == "0 / 9 Bound")
+    assert(t.info.title:GetText() == "Reset All Slots" and not t.info.meta:IsShown())
 end)
 
 case("choosing a ranked spell marks it clearly and offers its ranks", function()
@@ -209,7 +280,7 @@ case("choosing a ranked spell marks it clearly and offers its ranks", function()
         "the other icons are dimmed")
     assert(t.host.selectedStrip.Name:GetText() == "Renew" and t.host.selectedStrip.Icon:IsShown())
     assert(ShownRankButtons(t) == 3 and RankButton(t, "highest:Renew").isSelected)
-    assert(t.host.bindingCells[1].AssignmentDetail:GetText() == "Highest Rank")
+    assert(Cell(t, "1", "shift").AssignmentDetail:GetText() == "Highest Rank")
     assert(t.host.selectedStrip.Sub:GetText() == "Highest Rank")
     assert(Contains(t.host.spellHeading:GetText(), "Shift + Left Click"))
 end)
@@ -235,8 +306,8 @@ case("choosing a rank updates the slot, its cell and the summary", function()
     rankTwo:RunScript("OnLeave")
     rankTwo:Click()
     assert(t.cc.GetSpell("1", "shift") == 101)
-    assert(t.host.bindingCells[1].AssignmentText:GetText() == "Renew"
-        and t.host.bindingCells[1].AssignmentDetail:GetText() == "Rank 2")
+    assert(Cell(t, "1", "shift").AssignmentText:GetText() == "Renew"
+        and Cell(t, "1", "shift").AssignmentDetail:GetText() == "Rank 2")
     assert(t.host.selectedStrip.Sub:GetText() == "Rank 2")
 end)
 
@@ -252,7 +323,7 @@ end)
 
 case("empty slots read Unbound and invite assignment on hover", function()
     local t = NewEditor()
-    local cell = t.host.bindingCells[4]
+    local cell = Cell(t, "1", "ctrl")
     assert(not cell.Icon:IsShown() and cell.AssignmentText:GetText() == "Unbound")
     cell:RunScript("OnEnter")
     assert(cell.AssignmentText:GetText() == "+ Assign")
@@ -262,19 +333,19 @@ end)
 
 case("the selected slot glows once it holds a spell", function()
     local t = NewEditor()
-    local cell = t.host.bindingCells[1]
+    local cell = Cell(t, "1", "shift")
     assert(cell.ActiveFill:IsShown() and not cell.IconGlow:IsShown())
     SpellButton(t, "Flash Heal"):Click()
     assert(cell.IconGlow:IsShown() and cell.Icon:IsShown())
-    assert(not t.host.bindingCells[2].IconGlow:IsShown())
+    assert(not Cell(t, "3", "shift").IconGlow:IsShown())
 end)
 
 case("right-clicking a slot unbinds it without moving the selection", function()
     local t = NewEditor()
     t.cc.SetSpell("3", "shift", 103)
-    t.host.bindingCells[2]:Click("RightButton")
+    Cell(t, "3", "shift"):Click("RightButton")
     assert(t.cc.GetSpell("3", "shift") == nil)
-    assert(t.host.bindingCells[1].ActiveFill:IsShown() and not t.host.bindingCells[2].ActiveFill:IsShown())
+    assert(Cell(t, "1", "shift").ActiveFill:IsShown() and not Cell(t, "3", "shift").ActiveFill:IsShown())
 end)
 
 case("None unbinds the selected slot", function()
@@ -287,7 +358,7 @@ end)
 case("dragging a rank onto another slot assigns it there", function()
     local t = NewEditor()
     SpellButton(t, "Renew"):Click()
-    local target = t.host.bindingCells[2]
+    local target = Cell(t, "3", "shift")
     target.mouseOver = true
     local rank = RankButton(t, "highest:Renew")
     rank:RunScript("OnDragStart")
@@ -300,7 +371,7 @@ end)
 case("dropping a spell from Blizzard's spellbook assigns it", function()
     local t = NewEditor()
     t.cursorSpell = 103
-    local cell = t.host.bindingCells[3]
+    local cell = Cell(t, "2", "shift")
     cell:RunScript("OnReceiveDrag")
     assert(t.cc.GetSpell(cell.binding.button, "shift") == 103 and t.cursorSpell == nil)
 end)
@@ -309,9 +380,10 @@ case("Reset All Slots clears every combination", function()
     local t = NewEditor()
     t.cc.SetSpell("1", "shift", 101)
     t.cc.SetSpell("2", "ctrl", "highest:Renew")
+    t.cc.SetSpell("3", "none", 103)
     t.host.resetAll:Click()
     for _, mouse in ipairs({ "1", "2", "3" }) do
-        for _, modifier in ipairs({ "shift", "ctrl", "alt" }) do
+        for _, modifier in ipairs({ "none", "shift", "ctrl", "alt" }) do
             assert(t.cc.GetSpell(mouse, modifier) == nil)
         end
     end

@@ -24,12 +24,13 @@ for _, mouse in ipairs({
     { button = "3", key = "Middle", label = L["Middle Click"] },
 }) do
     for _, modifier in ipairs({
+        { key = "", modifier = "none" },
         { key = "Shift", label = L["Shift"], modifier = "shift" },
         { key = "Control", label = L["Control"], modifier = "ctrl" },
         { key = "Alt", label = L["Alt"], modifier = "alt" },
     }) do
         local button, mod = mouse.button, modifier.modifier
-        local label = L[modifier.key .. " + " .. mouse.key .. " Click"]
+        local label = mod == "none" and mouse.label or L[modifier.key .. " + " .. mouse.key .. " Click"]
         S:Row{
             key = "cc.clickCast" .. mouse.key .. modifier.key,
             kind = "button",

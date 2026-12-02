@@ -86,6 +86,27 @@ do
     assert(frame.attributes["shift-spell2"] == 104, "clearing one button leaves other assignments intact")
 end
 
+do -- plain Left and Right have a default action; modified and middle clicks have none
+    local _, ns = makeAddon()
+    assert(ns.ClickCasting.DefaultAction("1", "none").id == "target")
+    assert(ns.ClickCasting.DefaultAction("2", "none").id == "menu")
+    assert(ns.ClickCasting.DefaultAction("3", "none") == nil and ns.ClickCasting.DefaultAction("1", "shift") == nil)
+end
+
+do -- a plain click overrides the frame's own "*type1"; clearing it hands the click back
+    local _, ns = makeAddon()
+    local frame = { attributes = { ["*type1"] = "target", ["*type2"] = "togglemenu" } }
+    function frame:SetAttribute(key, value) self.attributes[key] = value end
+    ns.ClickCasting.RegisterFrame(frame)
+    ns.ClickCasting.SetSpell("2", "none", 104)
+    assert(ns.ClickCasting.GetSpell("2", "none") == 104)
+    assert(frame.attributes["type2"] == "spell" and frame.attributes["spell2"] == 104)
+    assert(frame.attributes["shift-type2"] == nil, "a plain click binds no modified click")
+    ns.ClickCasting.SetSpell("2", "none", nil)
+    assert(frame.attributes["type2"] == nil and frame.attributes["spell2"] == nil
+        and frame.attributes["*type2"] == "togglemenu", "the frame's menu comes back")
+end
+
 do
     local _, ns, character = makeAddon()
     character.clickCasting = { ["1"] = { shift = 101 } }

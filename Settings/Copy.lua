@@ -57,6 +57,7 @@ ns.Copy = {
             boundCount = L["%d / %d Bound"],
             chooseSpellFor = L["Choose Spell for %s"],
             chooseSpellHint = L["Choose None to unbind the selected slot."],
+            defaultSlot = L["%s (Default)"],
             desc = L["Assign spells to mouse and modifier combinations on FlareUI unit frames. Select a slot, then choose a spell and rank."],
             editorHint = L["Select a binding slot above, then click a spell icon below or drag a spell to a slot."],
             highestRankHint = L["Highest Rank casts the highest rank you have learned. Choose a rank to use it explicitly."],
@@ -66,6 +67,8 @@ ns.Copy = {
             infoBindingHeading = L["Selected Binding"],
             infoCategory = L["Combat"],
             infoCellHint = L["Click to select this slot, then choose a spell below. You can also drop a spell from your spellbook here."],
+            infoDefaultLost = L["The default action, %s, is overridden. Choose None or right-click the slot to restore it."],
+            infoDefaultNote = L["Default action: %s. Binding a spell here overrides it."],
             infoDragTip = L["Drag it onto any slot to assign it there."],
             infoExplicitRank = L["Always casts this rank, even after you learn higher ones."],
             infoHelpHeading = L["Using Click Casting"],
@@ -3245,6 +3248,21 @@ ns.Copy = {
             desc = L["Frames for the encounter's bosses, mirrored like the target frame."],
             label = L["Boss Frames"],
             section = "uf.frames",
+        },
+        ["cc.clickCastLeft"] = {
+            desc = L["Choose the spell cast on a FlareUI unit frame with a plain left click, with no key held. It replaces the frame's own click action; an empty assignment gives it back."],
+            label = L["Left Click"],
+            section = "cc.assignments",
+        },
+        ["cc.clickCastRight"] = {
+            desc = L["Choose the spell cast on a FlareUI unit frame with a plain right click, with no key held. It replaces the frame's own click action; an empty assignment gives it back."],
+            label = L["Right Click"],
+            section = "cc.assignments",
+        },
+        ["cc.clickCastMiddle"] = {
+            desc = L["Choose the spell cast on a FlareUI unit frame with a plain middle click, with no key held. It replaces the frame's own click action; an empty assignment gives it back."],
+            label = L["Middle Click"],
+            section = "cc.assignments",
         },
         ["cc.clickCastLeftShift"] = {
             desc = L["Choose the spell cast on a FlareUI unit frame with Shift and the left mouse button. An empty assignment keeps its current click action."],

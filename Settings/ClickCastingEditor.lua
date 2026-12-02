@@ -689,6 +689,11 @@ local function InfoContent(host, state)
         elseif default then
             desc = desc .. "\n\n" .. Text("infoDefaultNote"):format(default.name)
         end
+        -- the Resurrection tab's click shares this slot
+        local res = ns.ClickCasting.Resurrection(state.button, state.modifier)
+        if res then
+            desc = desc .. "\n\n" .. Text("infoResurrect"):format(res.name)
+        end
         return BindingLabel(state.button, state.modifier), nil,
             desc, value and Text("infoUnbindTip") or nil
     elseif state.kind == "none" then

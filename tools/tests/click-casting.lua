@@ -193,3 +193,110 @@ do
     assert(frame.attributes["shift-type1"] == nil and frame.attributes["shift-spell1"] == nil,
         "disabling clears only click-casting attributes")
 end
+
+-- Resurrection tab: a priest who knows Resurrection (2006), with resurrect settings on top
+local function makeResAddon(class, resurrect)
+    local ui, ns, character = makeAddon()
+    local env = ui.env
+    env.UnitClass = function() return class, class end
+    local names = { [101] = "Renew", [104] = "Flash Heal", [2006] = "Resurrection", [2010] = "Resurrection" }
+    env.C_Spell.GetSpellName = function(spellID) return names[spellID] end
+    local learned = { 2006, 2010 }
+    local subtext = env.C_Spell.GetSpellSubtext
+    env.C_Spell.GetSpellSubtext = function(spellID)
+        return ({ [2006] = "Rank 1", [2010] = "Rank 2" })[spellID] or subtext(spellID)
+    end
+    env.C_SpellBook.GetNumSpellBookSkillLines = function() return 1 end
+    env.C_SpellBook.GetSpellBookSkillLineInfo = function() return { numSpellBookItems = #learned, itemIndexOffset = 0 } end
+    env.C_SpellBook.GetSpellBookItemInfo = function(slot) return { spellID = learned[slot] } end
+    ns.db.profile.clickcasting.resurrect = resurrect
+    local frame = { attributes = {} }
+    function frame:SetAttribute(key, value) self.attributes[key] = value end
+    return ns, frame, character, learned
+end
+
+do
+    local ns, frame = makeResAddon("PRIEST", { enabled = true, button = "1", none = "highest" })
+    ns.ClickCasting.RegisterFrame(frame)
+    assert(frame.attributes["type1"] == "macro", "the resurrection slot becomes a macro")
+    assert(frame.attributes["macrotext1"] == "/cast [@mouseover,dead,help,nocombat] Resurrection\n/target [@mouseover]",
+        "a plain left click resurrects the dead and still targets the living")
+end
+
+do
+    local ns, frame = makeResAddon("PRIEST", { enabled = true, button = "1", shift = "highest" })
+    ns.ClickCasting.SetSpell("1", "shift", 101)
+    ns.ClickCasting.RegisterFrame(frame)
+    assert(frame.attributes["shift-macrotext1"]
+        == "/cast [@mouseover,dead,help,nocombat] Resurrection; [@mouseover] Renew(Rank 2)",
+        "a bound spell is cast on the living after the resurrection clause")
+    assert(frame.attributes["shift-spell1"] == nil, "the macro replaces the spell attribute")
+end
+
+do
+    local ns, frame = makeResAddon("PRIEST", { enabled = true, button = "1", shift = "highest" })
+    ns.ClickCasting.RegisterFrame(frame)
+    ns.db.profile.clickcasting.resurrect.enabled = false
+    ns.ClickCasting.Apply()
+    assert(frame.attributes["shift-type1"] == nil and frame.attributes["shift-macrotext1"] == nil,
+        "switching resurrection off clears the macro")
+end
+
+do
+    local ns, frame = makeResAddon("PRIEST", { enabled = true, button = "2", none = "highest" })
+    ns.ClickCasting.RegisterFrame(frame)
+    assert(frame.attributes["type2"] == nil, "plain right click is never taken from the menu")
+end
+
+do
+    local ns, frame, _, learned = makeResAddon("PRIEST", { enabled = true, button = "1", none = "highest" })
+    learned[1], learned[2] = nil, nil
+    ns.ClickCasting.RegisterFrame(frame)
+    assert(frame.attributes["type1"] == nil, "an unlearned resurrection applies nothing")
+end
+
+do
+    local ns = makeResAddon("PRIEST", { enabled = true, button = "1", shift = "highest" })
+    ns.ClickCasting.SetSpell("1", "shift", 101)
+    local bindings = ns.ClickCasting.Bindings("shift")
+    assert(#bindings == 2 and bindings[1].name == "Renew (Rank 2)" and bindings[2].resurrect
+        and bindings[2].name == "Resurrection (Dead Allies)", "the resurrect click follows its slot's binding")
+    assert(#ns.ClickCasting.Bindings("ctrl") == 0, "other modifiers get no resurrect line")
+end
+
+do
+    local ns, frame = makeResAddon("PRIEST", { enabled = true, button = "1", shift = 2006 })
+    ns.ClickCasting.RegisterFrame(frame)
+    assert(frame.attributes["shift-macrotext1"] == "/cast [@mouseover,dead,help,nocombat] Resurrection(Rank 1)",
+        "a chosen lower rank is cast by its rank")
+    assert(ns.ClickCasting.Resurrection("1", "shift").name == "Resurrection(Rank 1)", "the tooltip names the chosen rank")
+end
+
+do
+    local ns, frame = makeResAddon("PRIEST", { enabled = true, button = "1", shift = 9999 })
+    ns.ClickCasting.RegisterFrame(frame)
+    assert(frame.attributes["shift-macrotext1"] == "/cast [@mouseover,dead,help,nocombat] Resurrection",
+        "an unlearned rank falls back to the highest")
+    local _, _, ranks = ns.ClickCasting.ResurrectionSpell()
+    assert(#ranks == 2 and ranks[2][1] == 2010 and ranks[2][2] == "Rank 2", "every learned rank is listed")
+end
+
+do
+    local ns, frame = makeResAddon("DRUID", { enabled = true, button = "1", shift = "highest" })
+    ns.ClickCasting.RegisterFrame(frame)
+    assert(frame.attributes["shift-type1"] == nil and ns.ClickCasting.Resurrection("1", "shift") == nil,
+        "druids get no resurrect click: Rebirth stays a regular binding")
+end
+
+do
+    local ns, frame = makeResAddon("PRIEST", { enabled = true, button = "3", none = "highest", shift = 2006, ctrl = "off" })
+    ns.ClickCasting.RegisterFrame(frame)
+    assert(frame.attributes["macrotext3"] == "/cast [@mouseover,dead,help,nocombat] Resurrection",
+        "a plain click casts the highest rank")
+    assert(frame.attributes["shift-macrotext3"] == "/cast [@mouseover,dead,help,nocombat] Resurrection(Rank 1)",
+        "Shift on the same button casts its own rank")
+    assert(frame.attributes["ctrl-type3"] == nil and frame.attributes["type1"] == nil,
+        "an Off modifier and the other buttons are left alone")
+    local list = ns.ClickCasting.Resurrections()
+    assert(#list == 2 and list[1].modifier == "none" and list[2].modifier == "shift", "every resurrect click is listed in order")
+end

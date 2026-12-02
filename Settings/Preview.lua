@@ -36,6 +36,8 @@ Route('lootFeed', 'bl', 'lootFeed lootFeedPosition lootFeedQuality lootFeedShow'
 Route('lootRolls', 'bl', 'lootRolls')
 Route('lootWindow', 'bl', 'lootWindow lootWindowFreeSlots lootWindowGrowth lootWindowOrder')
 Route('radial', 'rm', 'scale names spellRank')
+-- (Click Casting > Resurrection: a rank row shows its modifier's click)
+Route('resurrect', 'cc', 'resurrect resButton resRankPlain resRankShift resRankControl resRankAlt')
 
 -- How tall the drawn picture is, from the canvas's top to the lowest thing shown (the panel sizes
 -- the picture to it). A sample unit frame's ring and plate hang past the frame itself.

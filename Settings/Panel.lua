@@ -580,6 +580,8 @@ local function PageSpec()
     if current == 'mm' and tab == 'buttons' then return { kind = 'minimapDrawer', key = 'mm.buttonsOverview' } end
     if current == 'ab' and tab == 'xp' then return { kind = 'xp', key = 'ab.xpOverview' } end
     if current == 'dm' and tab == 'threat' then return { kind = 'meter', key = 'dm.threatOverview' } end
+    -- Click Casting > Resurrection: a dead ally's tooltip with the resurrect clicks
+    if current == 'cc' and tab == 'resurrection' then return { kind = 'resurrect', key = 'cc.resurrectOverview' } end
     return ns.SettingsPreview.Module(current)
 end
 
@@ -723,6 +725,15 @@ local function ShowModulePreview()
         ShowPreview(side.idle[1], side.idle[2])
         return
     end
+    -- a tab with its own how-to (tab.idle = function() return title, text, tip end; not in search)
+    local module = searchText == "" and S.modules[current]
+    local idleTab = module and module.tabs and currentTab[current]
+    for _, tab in ipairs(idleTab and module.tabs or {}) do
+        if tab.key == idleTab and tab.idle then
+            ShowPreview(tab.idle())
+            return
+        end
+    end
     -- About: a word for the players
     if current == "about" then
         ShowPreview(L["Thank You!"], L["To everyone who downloaded FlareUI, sent feedback, reported bugs or helped a friend set it up: thank you. FlareUI gets better every week because of you."])
@@ -742,6 +753,20 @@ local function ShowRowPreview(row, value)
         title = row.section and ns.Copy and ns.Copy.sections and ns.Copy.sections[row.section]
     end
     ShowPreview(title, row:Description(), row:Tip(), S:RowMeta(row))
+end
+
+-- a picture that follows the modifier held (Click Casting > Resurrection: the tooltip of that
+-- modifier's click) is drawn again when one is pressed or let go
+do
+    local MODIFIER_PICTURES = { resurrect = true }
+    local watch = CreateFrame("Frame")
+    watch:RegisterEvent("MODIFIER_STATE_CHANGED")
+    watch:SetScript("OnEvent", function()
+        if not (frame and frame:IsShown() and preview.canvas and preview.spec) then return end
+        if not MODIFIER_PICTURES[preview.spec.kind] then return end
+        preview.canvas.invalidated = true
+        ShowVisual(nil)
+    end)
 end
 
 --------------------------------------------------

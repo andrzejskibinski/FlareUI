@@ -1046,6 +1046,17 @@ local defaults = {
         -- [[ CLICK CASTING MODULE ]]
         clickcasting = {
             enabled = false,
+            -- Resurrection tab: a click on a dead friendly unit frame casts your class's resurrection
+            resurrect = {
+                enabled = false,
+                button = "1",           -- the mouse button: "1" left, "3" middle, "2" right
+                -- the rank each modifier casts with that button: "off", "highest" or a learned rank's
+                -- spellID (a lower rank costs less mana). Plain right click can't: it is the menu.
+                none = "highest",
+                shift = "off",
+                ctrl = "off",
+                alt = "off",
+            },
         },
 
         -- [[ RADIAL MENU MODULE ]] radial contents are per character (db.global)

@@ -543,7 +543,8 @@ end
 function CLICK_CAST.Lines(modifier, bindings)
     local lines = {}
     for _, binding in ipairs(bindings) do
-        local label = L[CLICK_CAST.modifiers[modifier] .. " + " .. CLICK_CAST.buttons[binding.button] .. " Click"]
+        local mouse = CLICK_CAST.buttons[binding.button] .. " Click"
+        local label = modifier == "none" and L[mouse] or L[CLICK_CAST.modifiers[modifier] .. " + " .. mouse]
         local icon = binding.texture and ("|T" .. binding.texture .. ":0|t ") or ""
         lines[#lines + 1] = { label, icon .. binding.name }
     end
@@ -559,9 +560,22 @@ end
 local function AddClickCastLines(tip)
     if not CLICK_CAST.ForOwner(tip) then return end
     local modifier = CLICK_CAST.Held()
-    if not modifier then return end
+    if not modifier then
+        -- no key held: only a plain resurrect click, over a dead unit (a secret answer shows nothing)
+        if IsShiftKeyDown() or IsControlKeyDown() or IsAltKeyDown() then return end
+        local _, unit = tip:GetUnit()
+        local dead = unit and UnitIsDeadOrGhost(unit)
+        if not (canaccessvalue(dead) and dead) then return end
+        modifier = "none"
+    end
+    local bindings = ns.ClickCasting.Bindings(modifier)
+    if modifier == "none" then
+        local res = {}
+        for _, binding in ipairs(bindings) do if binding.resurrect then res[#res + 1] = binding end end
+        bindings = res
+    end
     local c = NORMAL_FONT_COLOR
-    for _, line in ipairs(CLICK_CAST.Lines(modifier, ns.ClickCasting.Bindings(modifier))) do
+    for _, line in ipairs(CLICK_CAST.Lines(modifier, bindings)) do
         tip:AddDoubleLine(line[1], line[2], c.r, c.g, c.b, 1, 1, 1)
     end
 end

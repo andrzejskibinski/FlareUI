@@ -370,3 +370,27 @@ assert(not c.frame:IsShown() and not o.partial:IsShown() and #errors == 1 and P.
 assert(not P.Show(c, nil) and not c.frame:IsShown())
 
 print("PASS: settings preview states, animations, cache and fault isolation")
+
+-- Click Casting > Resurrection: the dead ally's tooltip shows the click of the modifier held, else the
+-- hovered rank row's, else the plain click
+do
+    local ranks = { none = "Resurrection", shift = "Resurrection(Rank 1)" }
+    ns.ClickCasting = {
+        Resurrection = function(button, modifier)
+            return ranks[modifier] and { button = button, modifier = modifier, name = ranks[modifier] }
+        end,
+        Resurrections = function() return { {}, {} } end,
+    }
+    profile.clickcasting = { resurrect = { button = "1" } }
+    draw("resurrect", "cc.resurrectOverview")
+    assert(text(o.resLines, "Left Click") and text(o.resLines, "Resurrection (Dead Allies)"), "the plain click")
+    draw("resurrect", "cc.resRankShift")
+    assert(text(o.resLines, "Shift + Left Click") and text(o.resLines, "Resurrection(Rank 1)"), "the hovered row's modifier")
+    draw("resurrect", "cc.resRankAlt")
+    assert(text(o.resLines, "No resurrect click with this modifier."), "a modifier set to Off")
+    ui.shift = true
+    draw("resurrect", "cc.resRankAlt")
+    assert(text(o.resLines, "Shift + Left Click"), "the modifier held wins over the hovered row")
+    ui.shift = nil
+    ns.ClickCasting = nil
+end

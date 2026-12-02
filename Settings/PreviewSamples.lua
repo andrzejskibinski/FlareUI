@@ -574,6 +574,50 @@ function R.tooltip(c, spec)
     Note(outer)
 end
 
+-- Click Casting > Resurrection: a dead ally's tooltip with the resurrect clicks as they are set
+-- (ClickCasting.Resurrections; the lines Show Click Casting adds), else what to turn on
+function R.resurrect(c, spec)
+    local box = c:Object('resTooltip', 'Frame', 'BackdropTemplate')
+    box:SetPoint('TOPLEFT', 8, -8)
+    local layout = NineSliceUtil and NineSliceUtil.GetLayout('TooltipDefaultLayout')
+    if layout then
+        NineSliceUtil.ApplyLayout(box, layout)
+        for _, name in ipairs({ 'TopLeftCorner', 'TopRightCorner', 'BottomLeftCorner', 'BottomRightCorner', 'TopEdge', 'BottomEdge', 'LeftEdge', 'RightEdge' }) do
+            if box[name] then box[name]:SetVertexColor(0.8, 0.6, 0.34, 1) end
+        end
+        if box.Center then box.Center:SetVertexColor(0.05, 0.04, 0.03, 0.9) end
+    else
+        box:SetBackdrop({ bgFile = 'Interface\\Buttons\\WHITE8X8', edgeFile = 'Interface\\Tooltips\\UI-Tooltip-Border', edgeSize = 16, insets = { left = 4, right = 4, top = 4, bottom = 4 } })
+        box:SetBackdropColor(0.05, 0.04, 0.03, 0.9)
+        box:SetBackdropBorderColor(0.8, 0.6, 0.34, 1)
+    end
+    c:Text('resTitle', '|cff999999Aeloria|r', 16, 18, c.width - 32, { size = 14 }):SetWordWrap(false)
+    -- the modifier shown, as the real tooltip: the one held, else the hovered rank row's, else none
+    local CC = ns.ClickCasting
+    local shift, ctrl, alt = IsShiftKeyDown(), IsControlKeyDown(), IsAltKeyDown()
+    local modifier = (shift and not ctrl and not alt and 'shift') or (ctrl and not shift and not alt and 'ctrl')
+        or (alt and not shift and not ctrl and 'alt')
+        or ({ ['cc.resRankShift'] = 'shift', ['cc.resRankControl'] = 'ctrl', ['cc.resRankAlt'] = 'alt' })[spec and spec.key]
+        or 'none'
+    local labels = { ["1"] = "Left", ["2"] = "Right", ["3"] = "Middle" }
+    local mods = { none = "", shift = "Shift + ", ctrl = "Control + ", alt = "Alt + " }
+    local lines = { L["Level 60 Mage"], '|cff999999' .. (_G.CORPSE or L["Corpse"]) .. '|r' }
+    local button = tostring(Get('clickcasting.resurrect.button', '1'))
+    local res = CC and CC.Resurrection and CC.Resurrection(button, modifier)
+    if res then
+        local icon = res.texture and ('|T' .. res.texture .. ':0|t ') or ''
+        lines[#lines + 1] = '|cffffd100' .. L[mods[modifier] .. labels[button] .. ' Click'] .. '|r  ' .. icon
+            .. L["%s (Dead Allies)"]:format(res.name)
+    elseif CC and CC.Resurrections and #CC.Resurrections() == 0 then
+        lines[#lines + 1] = '|cff999999' .. L["Turn on Click to Resurrect to see your clicks here."] .. '|r'
+    else
+        lines[#lines + 1] = '|cff999999' .. L["No resurrect click with this modifier."] .. '|r'
+    end
+    local text = c:Text('resLines', table.concat(lines, '\n'), 16, 40, c.width - 32, { size = 11 })
+    box:SetSize(c.width - 16, 44 + text:GetStringHeight())
+    Note(c)
+end
+
 -- the tracker's colours in a Colour Scheme (ObjectiveTracker.lua OT.ApplyColorScheme): Blizzard's,
 -- or FlareUI's (light bronze headings and titles, every other colour softer)
 local function TrackerColors(scheme)

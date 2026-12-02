@@ -6,7 +6,8 @@ local tip = env.GameTooltip
 local function noop() end
 
 env.issecretvalue = function() return false end
-env.canaccessvalue = function() return true end
+local secret = false
+env.canaccessvalue = function() return not secret end
 env.NORMAL_FONT_COLOR = env.CreateColor(1, 0.82, 0, 1)
 env.UnitExists = function(unit) return unit == "party1" end
 env.UnitName = function() return "Frost" end
@@ -16,6 +17,8 @@ env.UnitIsUnit = function() return false end
 env.UnitReaction = function() return 5 end
 env.UnitClassification = function() return "normal" end
 env.UnitAffectingCombat = function() return false end
+local dead = false
+env.UnitIsDeadOrGhost = function() return dead end
 env.C_ClassColor = { GetClassColor = function() return env.CreateColor(1, 1, 1, 1) end }
 env.WorldFrame = env.CreateFrame("Frame", "WorldFrame", env.UIParent)
 env.WorldFrame.IsMouseMotionFocus = function() return false end
@@ -141,6 +144,33 @@ do -- a modifier pressed over a click-casting frame builds the tooltip again
     watch:RunScript("OnEvent", "MODIFIER_STATE_CHANGED")
     assert(refreshed == 1, "a hidden tooltip is not rebuilt")
     tip.RefreshData = nil
+end
+
+-- Resurrection tab: the resurrect click joins its slot's lines; a plain one shows only over the dead
+env.Enum.SpellBookSpellBank = { Player = 1 }
+env.Enum.SpellBookItemType = { FutureSpell = 99 }
+env.C_Spell.GetSpellName = function(id) return ({ [2061] = "Flash Heal", [139] = "Renew", [2006] = "Resurrection" })[id] end
+env.C_SpellBook.GetSpellBookSkillLineInfo = function() return { numSpellBookItems = 1, itemIndexOffset = 0 } end
+env.C_SpellBook.GetSpellBookItemInfo = function() return { spellID = 2006 } end
+
+do -- a Shift slot: after that click's binding
+    ns.db.profile.clickcasting.resurrect = { enabled = true, button = "1", shift = "highest" }
+    local lines = hover(partyFrame, { shift = true })
+    assert(#lines == 4, "the resurrect line is added")
+    assert(lines[2] == "Shift + Left Click | |T135907:0|t Resurrection (Dead Allies)", lines[2])
+end
+
+do -- a plain slot: no key held, over a dead unit only, and only the resurrect line
+    ns.db.profile.clickcasting.resurrect = { enabled = true, button = "1", none = "highest" }
+    assert(#hover(partyFrame, {}) == 0, "nothing over the living")
+    dead = true
+    local lines = hover(partyFrame, {})
+    assert(#lines == 1 and lines[1] == "Left Click | |T135907:0|t Resurrection (Dead Allies)", lines[1])
+    secret = true
+    assert(#hover(partyFrame, {}) == 0, "a secret dead state shows nothing")
+    secret = false
+    dead = false
+    ns.db.profile.clickcasting.resurrect = nil
 end
 
 print("PASS: tooltip click-casting lines")

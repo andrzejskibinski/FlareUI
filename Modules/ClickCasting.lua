@@ -51,6 +51,110 @@ local function IsEnabled()
     return profile and profile.clickcasting and profile.clickcasting.enabled == true
 end
 
+-- what a plain click does with nothing bound: the unit frames' own "*type1" / "*type2" (Flag
+-- Carriers' right click focuses instead). The editor shows it and warns before it is replaced.
+local DEFAULT_CLICKS = { ["1"] = "target", ["2"] = "menu" }
+
+--------------------------------------------------
+-- RESURRECTION: one slot becomes a macro that casts the class's resurrection on a dead friendly unit
+-- and does the slot's own action on anyone else. The game judges [dead] at the click, so nothing
+-- here reads a unit's (possibly secret) health. Out of combat only: a druid's Rebirth stays a
+-- regular binding. (The right-click menu can't run from a macro: plain right click is left out.)
+--------------------------------------------------
+local RES = {
+    spells = { PRIEST = 2006, PALADIN = 7328, SHAMAN = 2008 },  -- rank 1, for the localized name
+    fallback = { target = "/target [@mouseover]", focus = "/focus [@mouseover,nodead]",
+        assist = "/assist [@mouseover,nodead]" },
+}
+
+local function ResSettings()
+    local profile = ns.db and ns.db.profile
+    local res = profile and profile.clickcasting and profile.clickcasting.resurrect
+    return type(res) == "table" and res or {}
+end
+
+-- the player's resurrection spell, while it is learned: name, spellID (rank 1), ranks (every learned
+-- rank, { spellID, rank text }, in spellbook order); nil while unlearned or for other classes
+function ClickCasting.ResurrectionSpell()
+    local _, class = UnitClass("player")
+    local spellID = class and RES.spells[class]
+    local name = spellID and C_Spell.GetSpellName(spellID)
+    if not name then return end
+    local ranks, seen = {}, {}
+    local bank = Enum.SpellBookSpellBank.Player
+    for line = 1, C_SpellBook.GetNumSpellBookSkillLines() do
+        local lineInfo = C_SpellBook.GetSpellBookSkillLineInfo(line)
+        for offset = 1, (lineInfo and lineInfo.numSpellBookItems or 0) do
+            local item = C_SpellBook.GetSpellBookItemInfo(lineInfo.itemIndexOffset + offset, bank)
+            local id = item and (item.actionID or item.spellID)
+            if id and not seen[id] and item.itemType ~= Enum.SpellBookItemType.FutureSpell
+                and C_Spell.GetSpellName(id) == name then
+                seen[id] = true
+                local rank = C_Spell.GetSpellSubtext(id)
+                ranks[#ranks + 1] = { id, type(rank) == "string" and rank ~= "" and rank or nil }
+            end
+        end
+    end
+    if #ranks == 0 then return end
+    return name, spellID, ranks
+end
+
+-- what a rank choice casts: "off" nothing; a learned rank's spellID that rank ("Resurrection(Rank 2)");
+-- else ("highest", or a rank no longer learned) the name, the highest rank learned
+local function ResurrectionCast(choice)
+    if choice == nil or choice == "off" then return end
+    local name, spellID, ranks = ClickCasting.ResurrectionSpell()
+    if not name then return end
+    for _, rank in ipairs(ranks) do
+        if rank[1] == choice and rank[2] then return name .. "(" .. rank[2] .. ")", spellID end
+    end
+    return name, spellID
+end
+
+-- what one click resurrects with: { button, modifier, name (with its rank), texture }; nil while click
+-- casting or the resurrection is off, the click isn't the chosen button or its modifier is Off.
+-- Settings: resurrect.button ("1", "2", "3") and a rank per modifier (resurrect.none, .shift, .ctrl, .alt).
+-- Plain right click stays the menu (a macro can't open it).
+function ClickCasting.Resurrection(button, modifier)
+    if not IsEnabled() then return end
+    local res = ResSettings()
+    if res.enabled ~= true or tostring(res.button or "1") ~= button then return end
+    if button == "2" and modifier == "none" then return end
+    local cast, spellID = ResurrectionCast(res[modifier])
+    if not cast then return end
+    return { button = button, modifier = modifier, name = cast, texture = C_Spell.GetSpellTexture(spellID) }
+end
+
+-- every resurrect click, plain first, then Shift, Control and Alt
+function ClickCasting.Resurrections()
+    local list = {}
+    for _, modifier in ipairs(MODIFIERS) do
+        local entry = ClickCasting.Resurrection(tostring(ResSettings().button or "1"), modifier)
+        if entry then list[#list + 1] = entry end
+    end
+    return list
+end
+
+-- the macro for a resurrection click: its own selection after the resurrection (nil: not one)
+local function ResurrectionMacro(button, modifier, selection)
+    local entry = ClickCasting.Resurrection(button, modifier)
+    if not entry then return end
+    local res = "[@mouseover,dead,help,nocombat] " .. entry.name
+    if selection == nil and modifier == "none" then selection = ACTION_PREFIX .. (DEFAULT_CLICKS[button] or "") end
+    local action = type(selection) == "string" and ACTION_BY_VALUE[selection]
+    local spell
+    if type(selection) == "number" then
+        spell = C_Spell.GetSpellName(selection)
+        local rank = C_Spell.GetSpellSubtext(selection)
+        if spell and type(rank) == "string" and rank ~= "" then spell = spell .. "(" .. rank .. ")" end
+    elseif type(selection) == "string" and not action then
+        spell = selection:match("^" .. HIGHEST_RANK_PREFIX .. "(.+)$")
+    end
+    if spell then return "/cast " .. res .. "; [@mouseover] " .. spell end
+    local line = action and RES.fallback[action.id]
+    return "/cast " .. res .. (line and ("\n" .. line) or "")
+end
+
 local function ApplyFrame(frame)
     local assignments = Assignments()
     local enabled = IsEnabled()
@@ -64,9 +168,11 @@ local function ApplyFrame(frame)
             local key = button .. modifier
             local prefix = modifier == "none" and "" or modifier .. "-"
             local action = type(selection) == "string" and ACTION_BY_VALUE[selection]
-            if spell or action then
-                frame:SetAttribute(prefix .. "type" .. button, action and action.type or "spell")
-                frame:SetAttribute(prefix .. "spell" .. button, spell or nil)
+            local macro = enabled and ResurrectionMacro(button, modifier, buttonAssignments[modifier])
+            if macro or spell or action then
+                frame:SetAttribute(prefix .. "type" .. button, macro and "macro" or action and action.type or "spell")
+                frame:SetAttribute(prefix .. "spell" .. button, not macro and spell or nil)
+                frame:SetAttribute(prefix .. "macrotext" .. button, macro or nil)
                 if not owned then
                     owned = {}
                     applied[frame] = owned
@@ -75,16 +181,13 @@ local function ApplyFrame(frame)
             elseif owned and owned[key] then
                 frame:SetAttribute(prefix .. "type" .. button, nil)
                 frame:SetAttribute(prefix .. "spell" .. button, nil)
+                frame:SetAttribute(prefix .. "macrotext" .. button, nil)
                 owned[key] = nil
             end
         end
     end
     if owned and not next(owned) then applied[frame] = nil end
 end
-
--- what a plain click does with nothing bound: the unit frames' own "*type1" / "*type2" (Flag
--- Carriers' right click focuses instead). The editor shows it and warns before it is replaced.
-local DEFAULT_CLICKS = { ["1"] = "target", ["2"] = "menu" }
 function ClickCasting.DefaultAction(button, modifier)
     if modifier ~= "none" or not DEFAULT_CLICKS[button] then return end
     return ACTION_BY_VALUE[ACTION_PREFIX .. DEFAULT_CLICKS[button]]
@@ -207,6 +310,12 @@ function ClickCasting.Bindings(modifier)
             texture = name and C_Spell.GetSpellTexture(name)
         end
         if name then list[#list + 1] = { button = button, name = name, texture = texture } end
+        -- the resurrect click, after what the same click does on the living
+        local res = ClickCasting.Resurrection(button, modifier)
+        if res then
+            list[#list + 1] = { button = button, name = L["%s (Dead Allies)"]:format(res.name),
+                texture = res.texture, resurrect = true }
+        end
     end
     return list
 end
@@ -239,6 +348,12 @@ end
 
 local events = CreateFrame("Frame")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
+-- (a resurrection learned at a trainer, or its name known only once the spellbook loads)
+events:RegisterEvent("SPELLS_CHANGED")
 events:SetScript("OnEvent", function(_, event)
-    if event == "PLAYER_REGEN_ENABLED" and pending then ClickCasting.Apply() end
+    if event == "PLAYER_REGEN_ENABLED" and pending then
+        ClickCasting.Apply()
+    elseif event == "SPELLS_CHANGED" and IsEnabled() and ResSettings().enabled == true then
+        ClickCasting.Apply()
+    end
 end)

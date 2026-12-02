@@ -381,6 +381,7 @@ function Fixture.new()
     env.GameTooltip_AddNormalLine = function(tooltip, line) tooltip:AddLine(line) end
     env.UIErrorsFrame = { AddMessage = function(_, message) table.insert(ui.errors, message) end }
     env.InCombatLockdown = function() return ui.combat == true end
+    env.UnitClass = function() return "Warrior", "WARRIOR" end
     env.IsShiftKeyDown = function() return ui.shift == true end
     env.IsControlKeyDown = function() return ui.control == true end
     env.IsAltKeyDown = function() return ui.alt == true end

@@ -527,6 +527,46 @@ local function AddTargetLine(tip, unit)
     tip:AddLine(prefix .. ColorToHex(color[1], color[2], color[3]) .. name .. "|r")
 end
 
+-- Show Click Casting: while exactly one modifier is held over a click-casting unit frame, what each
+-- mouse button casts with it (ClickCasting.lua). Shift+Ctrl and the like cast nothing: no lines.
+local CLICK_CAST = {
+    modifiers = { shift = "Shift", ctrl = "Control", alt = "Alt" },
+    buttons = { ["1"] = "Left", ["2"] = "Right", ["3"] = "Middle" },
+}
+function CLICK_CAST.Held()
+    local shift, ctrl, alt = IsShiftKeyDown(), IsControlKeyDown(), IsAltKeyDown()
+    if shift and not ctrl and not alt then return "shift" end
+    if ctrl and not shift and not alt then return "ctrl" end
+    if alt and not shift and not ctrl then return "alt" end
+end
+-- (label, text) per binding, for the tooltip and its sample: "Shift + Left Click", icon and name
+function CLICK_CAST.Lines(modifier, bindings)
+    local lines = {}
+    for _, binding in ipairs(bindings) do
+        local label = L[CLICK_CAST.modifiers[modifier] .. " + " .. CLICK_CAST.buttons[binding.button] .. " Click"]
+        local icon = binding.texture and ("|T" .. binding.texture .. ":0|t ") or ""
+        lines[#lines + 1] = { label, icon .. binding.name }
+    end
+    return lines
+end
+function CLICK_CAST.ForOwner(tip)
+    local db, CC = GetDb(), ns.ClickCasting
+    if not (db and db.showClickCasting and CC and CC.Bindings) then return end
+    local owner = tip:GetOwner()
+    if not owner or owner:IsForbidden() or not CC.IsRegistered(owner) then return end
+    return true
+end
+local function AddClickCastLines(tip)
+    if not CLICK_CAST.ForOwner(tip) then return end
+    local modifier = CLICK_CAST.Held()
+    if not modifier then return end
+    local c = NORMAL_FONT_COLOR
+    for _, line in ipairs(CLICK_CAST.Lines(modifier, ns.ClickCasting.Bindings(modifier))) do
+        tip:AddDoubleLine(line[1], line[2], c.r, c.g, c.b, 1, 1, 1)
+    end
+end
+TIP.CLICK_CAST = CLICK_CAST
+
 -- Show Item Level: weapons and armour, in Blizzard's gold, unless the game already put its own item
 -- level line in
 local ITEM_LEVEL_LINE = Enum.TooltipDataLineType and Enum.TooltipDataLineType.ItemLevel
@@ -643,6 +683,7 @@ local function OnTooltipSetUnit(tip)
     if HideIfNeeded(tip, category) then return end
 
     AddTargetLine(tip, unit)
+    AddClickCastLines(tip)
     HideHealthBar(true)
     if not SafeToTouch(tip) then return end
     ScrubLines(tip)
@@ -931,6 +972,15 @@ function TIP:Init()
         end)
     end
 
+    -- Show Click Casting: Blizzard builds a unit tooltip once, so a modifier pressed or let go over a
+    -- click-casting frame builds it again (RefreshData runs the post-calls, AddClickCastLines)
+    local modifierWatch = CreateFrame("Frame")
+    modifierWatch:RegisterEvent("MODIFIER_STATE_CHANGED")
+    modifierWatch:SetScript("OnEvent", function()
+        if GameTooltip:IsForbidden() or not GameTooltip:IsShown() or not CLICK_CAST.ForOwner(GameTooltip) then return end
+        if GameTooltip.RefreshData then GameTooltip:RefreshData() end
+    end)
+
     GameTooltip:HookScript("OnShow", OnTooltipShow)
     GameTooltip:HookScript("OnHide", function(tip) tip.fuiOther = nil end)
 
@@ -1099,6 +1149,15 @@ do
         end
         if db.showTarget then
             lines[#lines + 1] = { (_G.TARGET or "Target") .. ": |cffff4040" .. (_G.YOU or "You") .. "|r" }
+        end
+        -- Show Click Casting: Shift held, with your own Shift bindings (or a default action without any)
+        if db.showClickCasting and ns.ClickCasting and ns.ClickCasting.Bindings then
+            local bindings = ns.ClickCasting.Bindings("shift")
+            if #bindings == 0 then bindings = { { button = "1", name = L["Target Unit"] } } end
+            local n = NORMAL_FONT_COLOR
+            for _, line in ipairs(CLICK_CAST.Lines("shift", bindings)) do
+                lines[#lines + 1] = { line[1], n.r, n.g, n.b, right = line[2] }
+            end
         end
         return lines, class
     end

@@ -127,6 +127,9 @@ Tweak{ key = "tt.showPvP", path = "tooltips.showPvP", apply = Refresh }
 Tweak{ key = "tt.showFaction", path = "tooltips.showFaction", apply = Refresh }
 Tweak{ key = "tt.showTarget", path = "tooltips.showTarget", apply = Refresh }
 Tweak{ key = "tt.showThreat", path = "tooltips.showThreat" }
+-- only while the Click Casting module is on: nothing to show without it
+Tweak{ key = "tt.showClickCasting", path = "tooltips.showClickCasting",
+    hidden = function() return not S:GetPath("clickcasting.enabled") end }
 Tweak{ key = "tt.ids", get = ids.get, set = ids.set, apply = Refresh }
 Tweak{ key = "tt.itemLevel", path = "tooltips.itemLevel" }
 Tweak{ key = "tt.compareShift", path = "tooltips.compareShift", apply = Refresh }

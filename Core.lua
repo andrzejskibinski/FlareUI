@@ -1009,6 +1009,7 @@ local defaults = {
             nameColor = "class",          -- none | class
             showThreat = false,         -- Blizzard's threat line on enemy tooltips
             showTarget = false,
+            showClickCasting = false,   -- Show Click Casting: a unit frame's bindings while a modifier is held
             showGuild = true,           -- Blizzard's guild line on players
             showPvP = true,             -- Show PvP: Blizzard's "PvP" line on flagged units
             showGuildRank = false,      -- Show Guild Ranks: the rank after the guild's name

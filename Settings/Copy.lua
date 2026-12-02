@@ -3062,6 +3062,12 @@ ns.Copy = {
             section = "tt.visibilitySection",
             tip = L["Hold Shift to see a hidden tooltip."],
         },
+        ["tt.showClickCasting"] = {
+            desc = L["Hold Shift, Ctrl or Alt over a unit frame to see what each mouse button casts with that key."],
+            label = L["Show Click Casting"],
+            section = "tt.tweaks",
+            tags = { "click casting", "bindings", "modifier" },
+        },
         ["tt.showFaction"] = {
             desc = L["The Alliance or Horde line on tooltips."],
             label = L["Show Faction"],

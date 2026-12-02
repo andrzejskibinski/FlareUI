@@ -175,6 +175,36 @@ function ClickCasting.SpellChoices()
     return choices
 end
 
+-- Tooltips > Show Click Casting: what each mouse button does with one modifier held, Left, Right,
+-- then Middle ({ button, name, texture }); nothing while the module is off
+function ClickCasting.Bindings(modifier)
+    local list = {}
+    if not IsEnabled() then return list end
+    local assignments = Assignments()
+    for _, button in ipairs(MOUSE_BUTTONS) do
+        local selection = assignments[button][modifier]
+        local action = type(selection) == "string" and ACTION_BY_VALUE[selection]
+        local name, texture
+        if action then
+            name, texture = action.name, action.texture
+        elseif type(selection) == "number" then
+            name, texture = C_Spell.GetSpellName(selection), C_Spell.GetSpellTexture(selection)
+            local rank = C_Spell.GetSpellSubtext(selection)
+            if name and type(rank) == "string" and rank ~= "" then name = name .. " (" .. rank .. ")" end
+        elseif type(selection) == "string" then
+            name = selection:match("^" .. HIGHEST_RANK_PREFIX .. "(.+)$")
+            texture = name and C_Spell.GetSpellTexture(name)
+        end
+        if name then list[#list + 1] = { button = button, name = name, texture = texture } end
+    end
+    return list
+end
+
+-- a unit frame whose clicks cast (the owner of a unit tooltip, for Tooltips.lua)
+function ClickCasting.IsRegistered(frame)
+    return registered[frame] == true
+end
+
 function ClickCasting.RegisterFrame(frame)
     assert(frame and type(frame.SetAttribute) == "function", "Click casting requires a secure unit button")
     registered[frame] = true

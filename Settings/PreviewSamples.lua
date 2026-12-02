@@ -532,6 +532,7 @@ function R.tooltip(c, spec)
         if Get('tooltips.showPvP') ~= false then lines[#lines + 1] = _G.PVP or L["PvP"] end
         if Get('tooltips.showTarget') then lines[#lines + 1] = L["Target"] .. ': Aeloria' end
         if Get('tooltips.showThreat') then lines[#lines + 1] = L["Threat"] .. ': 65%' end
+        if Get('tooltips.showClickCasting') then lines[#lines + 1] = '|cffffd100' .. L["Shift + Left Click"] .. '|r ' .. L["Target Unit"] end
     end
     local font = Font('tooltips.contentFont')
     local displayFont = {}; for k, v in pairs(font) do displayFont[k] = v end

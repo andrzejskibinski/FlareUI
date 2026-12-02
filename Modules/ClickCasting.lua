@@ -6,6 +6,7 @@ ns.ClickCasting = ClickCasting
 
 local MODIFIERS = { "shift", "ctrl", "alt" }
 local MOUSE_BUTTONS = { "1", "2", "3" }
+local HIGHEST_RANK_PREFIX = "highest:"
 local registered = {}
 local applied = setmetatable({}, { __mode = "k" })
 local pending
@@ -41,11 +42,13 @@ local function ApplyFrame(frame)
     for _, button in ipairs(MOUSE_BUTTONS) do
         local buttonAssignments = assignments[button]
         for _, modifier in ipairs(MODIFIERS) do
-            local spellID = enabled and buttonAssignments[modifier]
+            local selection = enabled and buttonAssignments[modifier]
+            local spell = type(selection) == "number" and selection
+                or type(selection) == "string" and selection:match("^" .. HIGHEST_RANK_PREFIX .. "(.+)$")
             local key = button .. modifier
-            if spellID then
+            if spell then
                 frame:SetAttribute(modifier .. "-type" .. button, "spell")
-                frame:SetAttribute(modifier .. "-spell" .. button, spellID)
+                frame:SetAttribute(modifier .. "-spell" .. button, spell)
                 if not owned then
                     owned = {}
                     applied[frame] = owned
@@ -65,24 +68,32 @@ function ClickCasting.GetSpell(button, modifier)
     return Assignments()[button][modifier]
 end
 
-function ClickCasting.SetSpell(button, modifier, spellID)
+function ClickCasting.SetSpell(button, modifier, selection)
     if button ~= "1" and button ~= "2" and button ~= "3" then
         error("Unknown click-casting mouse button: " .. tostring(button), 2)
     end
     if modifier ~= "shift" and modifier ~= "ctrl" and modifier ~= "alt" then
         error("Unknown click-casting modifier: " .. tostring(modifier), 2)
     end
-    if spellID == 0 then spellID = nil end
-    if spellID ~= nil and (type(spellID) ~= "number" or not C_ClickBindings.CanSpellBeClickBound(spellID)) then
-        error("Invalid click-casting spell ID: " .. tostring(spellID), 2)
+    if selection == 0 then selection = nil end
+    local valid = selection == nil
+    if type(selection) == "number" then
+        valid = C_ClickBindings.CanSpellBeClickBound(selection)
+    elseif type(selection) == "string" and selection:match("^" .. HIGHEST_RANK_PREFIX .. ".+$") then
+        for _, choice in ipairs(ClickCasting.SpellChoices()) do
+            if choice[1] == selection then valid = true break end
+        end
+    end
+    if not valid then
+        error("Invalid click-casting spell selection: " .. tostring(selection), 2)
     end
 
-    Assignments()[button][modifier] = spellID
+    Assignments()[button][modifier] = selection
     ClickCasting.Apply()
 end
 
 function ClickCasting.SpellChoices()
-    local spells, seen = {}, {}
+    local spells, seen, seenNames = {}, {}, {}
     local bank = Enum.SpellBookSpellBank.Player
     for line = 1, C_SpellBook.GetNumSpellBookSkillLines() do
         local lineInfo = C_SpellBook.GetSpellBookSkillLineInfo(line)
@@ -97,8 +108,25 @@ function ClickCasting.SpellChoices()
                     if name then
                         seen[spellID] = true
                         local rank = C_Spell.GetSpellSubtext(spellID)
-                        if type(rank) == "string" and rank ~= "" then name = name .. " (" .. rank .. ")" end
-                        spells[#spells + 1] = { spellID, name }
+                        local label = name
+                        if type(rank) == "string" and rank ~= "" then label = label .. " (" .. rank .. ")" end
+                        spells[#spells + 1] = {
+                            spellID,
+                            label,
+                            name = name,
+                            rank = rank,
+                            texture = C_Spell.GetSpellTexture(spellID),
+                        }
+                        if not seenNames[name] then
+                            seenNames[name] = true
+                            spells[#spells + 1] = {
+                                HIGHEST_RANK_PREFIX .. name,
+                                name .. " (" .. L["Highest Rank"] .. ")",
+                                name = name,
+                                highestRank = true,
+                                texture = C_Spell.GetSpellTexture(spellID),
+                            }
+                        end
                     end
                 end
             end

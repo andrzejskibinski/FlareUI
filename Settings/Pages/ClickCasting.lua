@@ -2,35 +2,41 @@ local _, ns = ...
 local L = ns.L
 local S = ns.Settings
 
---------------------------------------------------
--- CLICK CASTING
--- Its own combat category and module switch; assignments are per character.
---------------------------------------------------
 S:Module{
     key = "cc", group = "combat", order = 21, enabled = "clickcasting.enabled",
-    tabs = { { key = "settings" } },
+    tabs = {
+        {
+            key = "settings",
+            wide = true,
+            custom = function(host) ns.ClickCastingEditor.Build(host) end,
+            refresh = function(host) ns.ClickCastingEditor.Refresh(host) end,
+        },
+    },
 }
 
-for _, mouseButton in ipairs({
-    { key = "left", button = "1" },
-    { key = "right", button = "2" },
-    { key = "middle", button = "3" },
+for _, mouse in ipairs({
+    { button = "1", key = "Left", label = L["Left Click"] },
+    { button = "2", key = "Right", label = L["Right Click"] },
+    { button = "3", key = "Middle", label = L["Middle Click"] },
 }) do
-    local button = mouseButton.button
-    local buttonName = mouseButton.key:gsub("^%l", string.upper)
-    local section = "cc." .. mouseButton.key .. "Click"
-    for _, binding in ipairs({
-        { key = "Shift", modifier = "shift" },
-        { key = "Control", modifier = "ctrl" },
-        { key = "Alt", modifier = "alt" },
+    for _, modifier in ipairs({
+        { key = "Shift", label = L["Shift"], modifier = "shift" },
+        { key = "Control", label = L["Control"], modifier = "ctrl" },
+        { key = "Alt", label = L["Alt"], modifier = "alt" },
     }) do
-        local modifier = binding.modifier
+        local button, mod = mouse.button, modifier.modifier
+        local label = L[modifier.key .. " + " .. mouse.key .. " Click"]
         S:Row{
-            key = "cc.clickCast" .. buttonName .. binding.key,
-            kind = "choice", section = section,
-            choices = function() return ns.ClickCasting.SpellChoices() end,
-            get = function() return ns.ClickCasting.GetSpell(button, modifier) or 0 end,
-            set = function(spellID) ns.ClickCasting.SetSpell(button, modifier, spellID) end,
+            key = "cc.clickCast" .. mouse.key .. modifier.key,
+            kind = "button",
+            section = "cc.assignments",
+            buttonText = L["Open"],
+            labelFn = function() return label end,
+            beforeJump = function() ns.ClickCastingEditor.SelectBinding(button, mod) end,
+            apply = function()
+                ns.ClickCastingEditor.SelectBinding(button, mod)
+                ns.SettingsPanel:Open("cc", "settings")
+            end,
         }
     end
 end

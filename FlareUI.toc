@@ -140,4 +140,5 @@ Settings\Pages\Advanced.lua
 Settings\Pages\Language.lua
 Settings\PadNav.lua
 Settings\Panel.lua
+Settings\ClickCastingEditor.lua
 Settings\ColorPicker.lua

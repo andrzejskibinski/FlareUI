@@ -8,8 +8,9 @@ local function makeAddon(enabled)
         env.Enum.SpellBookSpellBank = { Player = 1 }
         env.Enum.SpellBookItemType = { FutureSpell = 99 }
         env.C_ClickBindings = {
-            CanSpellBeClickBound = function(spellID) return spellID == 101 or spellID == 104 end,
+            CanSpellBeClickBound = function(spellID) return spellID == 101 or spellID == 104 or spellID == 105 end,
         }
+        local higherRankLearned = false
         env.C_SpellBook = {
             GetNumSpellBookSkillLines = function() return 3 end,
             GetSpellBookSkillLineInfo = function(line)
@@ -23,19 +24,25 @@ local function makeAddon(enabled)
                     { spellID = 103, itemType = 99 }, { spellID = 104 },
                     { spellID = 101 }, { spellID = 104 }, { spellID = 104 },
                 }
+                if slot == 5 and higherRankLearned then return { spellID = 105 } end
                 return items[slot]
             end,
         }
         env.C_Spell = {
             GetSpellName = function(spellID)
-                return ({ [101] = "Renew", [104] = "Flash Heal" })[spellID]
+                return ({ [101] = "Renew", [104] = "Flash Heal", [105] = "Renew" })[spellID]
             end,
-            GetSpellSubtext = function(spellID) return spellID == 101 and "Rank 2" or nil end,
+            GetSpellSubtext = function(spellID)
+                if spellID == 101 then return "Rank 2" end
+                if spellID == 105 then return "Rank 3" end
+            end,
+            GetSpellTexture = function(spellID) return spellID + 1000 end,
         }
+        ui.learnHigherRank = function() higherRankLearned = true end
     end)
     ns.db.profile.clickcasting = { enabled = enabled ~= false }
     ui:load("Modules/ClickCasting.lua", ns)
-    return ui, ns, character
+    return ui, ns, character, ui.learnHigherRank
 end
 
 do
@@ -80,11 +87,45 @@ do
 end
 
 do
+    local _, ns, character = makeAddon()
+    character.clickCasting = { ["1"] = { shift = 101 } }
+    local frame = { attributes = {} }
+    function frame:SetAttribute(key, value) self.attributes[key] = value end
+    ns.ClickCasting.RegisterFrame(frame)
+    assert(frame.attributes["shift-spell1"] == 101, "existing per-character spell-ID assignments still apply")
+end
+
+do
     local _, ns = makeAddon()
     local choices = ns.ClickCasting.SpellChoices()
-    assert(#choices == 3 and choices[1][1] == 0 and choices[1][2] == "None")
-    assert(choices[2][1] == 104 and choices[2][2] == "Flash Heal")
-    assert(choices[3][1] == 101 and choices[3][2] == "Renew (Rank 2)")
+    local byValue = {}
+    for _, choice in ipairs(choices) do byValue[choice[1]] = choice end
+    assert(#choices == 5 and choices[1][1] == 0 and choices[1][2] == "None")
+    assert(byValue[104][2] == "Flash Heal" and byValue[104].texture == 1104)
+    assert(byValue[101][2] == "Renew (Rank 2)" and byValue[101].texture == 1101)
+    assert(byValue["highest:Renew"][2] == "Renew (Highest Rank)")
+    assert(byValue["highest:Flash Heal"][2] == "Flash Heal (Highest Rank)")
+end
+
+do
+    local ui, ns, _, learnHigherRank = makeAddon()
+    local frame = { attributes = {} }
+    function frame:SetAttribute(key, value) self.attributes[key] = value end
+    ns.ClickCasting.SetSpell("1", "shift", "highest:Renew")
+    ns.ClickCasting.RegisterFrame(frame)
+    assert(frame.attributes["shift-spell1"] == "Renew", "auto-highest assignments use the spell name")
+    learnHigherRank()
+    local choices = ns.ClickCasting.SpellChoices()
+    local highest, rank3
+    for _, choice in ipairs(choices) do
+        if choice[1] == "highest:Renew" then highest = choice end
+        if choice[1] == 105 then rank3 = choice end
+    end
+    assert(highest and rank3 and rank3[2] == "Renew (Rank 3)", "new ranks appear without changing the saved auto selection")
+    ns.ClickCasting.Apply()
+    assert(frame.attributes["shift-spell1"] == "Renew", "the secure action continues to resolve the highest rank by name")
+    assert(not pcall(ns.ClickCasting.SetSpell, "2", "shift", "highest:Missing"),
+        "auto-highest selections must match an available spell")
 end
 
 do

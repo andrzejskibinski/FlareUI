@@ -79,6 +79,24 @@ S:SetPath("clickcasting.enabled", false)
 assert(S.modules.cc and S.modules.cc.enabled == "clickcasting.enabled" and not S.modules.cc:IsOn())
 assert(S.rows["cc.clickCastLeftShift"] and S.rows["cc.clickCastRightAlt"] and S.rows["cc.clickCastMiddleControl"])
 assert(not S.rows["uf.clickCastLeftShift"], "click-casting is no longer a Unit Frames setting")
+assert(S.modules.cc.tabs[1].wide and S.modules.cc.tabs[1].custom,
+    "click-casting uses a wide custom tab for its inline editor")
+local clickCastingRows = {
+    "cc.clickCastLeftShift", "cc.clickCastLeftControl", "cc.clickCastLeftAlt",
+    "cc.clickCastRightShift", "cc.clickCastRightControl", "cc.clickCastRightAlt",
+    "cc.clickCastMiddleShift", "cc.clickCastMiddleControl", "cc.clickCastMiddleAlt",
+}
+local clickCastingSection = S.rows[clickCastingRows[1]].section
+for _, key in ipairs(clickCastingRows) do
+    local clickRow = S.rows[key]
+    assert(clickRow.kind == "button" and clickRow.section == clickCastingSection,
+        "all mouse and modifier assignments belong to the custom editor's search group")
+end
+assert(S.rows["cc.clickCastLeftShift"]:Label() == "Shift + Left Click"
+    and S.rows["cc.clickCastMiddleControl"]:Label() == "Control + Middle Click",
+    "search-only assignment labels identify each mouse and modifier combination")
+assert(#S:Search("Control + Middle Click") > 0,
+    "the custom editor's assignments remain discoverable in settings search")
 for _, module in pairs(S.modules) do
     if module.enabled then S:SetPath(module.enabled, true) end
 end

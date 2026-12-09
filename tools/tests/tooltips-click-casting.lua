@@ -57,6 +57,8 @@ env.C_Spell = {
     GetSpellSubtext = function(id) return id == 139 and "Rank 3" or nil end,
     GetSpellTexture = function(id) return id == "Power Word: Shield" and 135940 or 135907 end,
 }
+env.Enum.SpellBookSpellBank = { Player = 1 }
+env.Enum.SpellBookItemType = { FutureSpell = 99 }
 env.C_SpellBook = {
     GetNumSpellBookSkillLines = function() return 1 end,
     GetSpellBookSkillLineInfo = function() return { numSpellBookItems = 0, itemIndexOffset = 0 } end,

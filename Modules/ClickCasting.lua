@@ -58,11 +58,12 @@ local DEFAULT_CLICKS = { ["1"] = "target", ["2"] = "menu" }
 --------------------------------------------------
 -- RESURRECTION: one slot becomes a macro that casts the class's resurrection on a dead friendly unit
 -- and does the slot's own action on anyone else. The game judges [dead] at the click, so nothing
--- here reads a unit's (possibly secret) health. Out of combat only: a druid's Rebirth stays a
--- regular binding. (The right-click menu can't run from a macro: plain right click is left out.)
+-- here reads a unit's (possibly secret) health. Resurrection clicks work out of combat; this also
+-- lets druids use Rebirth out of combat. (The right-click menu can't run from a macro: plain right
+-- click is left out.)
 --------------------------------------------------
 local RES = {
-    spells = { PRIEST = 2006, PALADIN = 7328, SHAMAN = 2008 },  -- rank 1, for the localized name
+    spells = { PRIEST = 2006, PALADIN = 7328, SHAMAN = 2008, DRUID = 20484 },  -- rank 1, for the localized name
     fallback = { target = "/target [@mouseover]", focus = "/focus [@mouseover,nodead]",
         assist = "/assist [@mouseover,nodead]" },
 }
@@ -73,13 +74,8 @@ local function ResSettings()
     return type(res) == "table" and res or {}
 end
 
--- the player's resurrection spell, while it is learned: name, spellID (rank 1), ranks (every learned
--- rank, { spellID, rank text }, in spellbook order); nil while unlearned or for other classes
-function ClickCasting.ResurrectionSpell()
-    local _, class = UnitClass("player")
-    local spellID = class and RES.spells[class]
-    local name = spellID and C_Spell.GetSpellName(spellID)
-    if not name then return end
+-- every learned rank of a spell, { spellID, rank text }, in spellbook order
+local function LearnedRanks(name)
     local ranks, seen = {}, {}
     local bank = Enum.SpellBookSpellBank.Player
     for line = 1, C_SpellBook.GetNumSpellBookSkillLines() do
@@ -95,8 +91,51 @@ function ClickCasting.ResurrectionSpell()
             end
         end
     end
+    return ranks
+end
+
+-- the highest of those ranks (its number, else the last in the spellbook): spellID, rank text
+local function HighestRank(ranks)
+    local best, bestNumber
+    for _, rank in ipairs(ranks) do
+        local number = rank[2] and tonumber(rank[2]:match("%d+")) or 0
+        if not best or number >= bestNumber then best, bestNumber = rank, number end
+    end
+    if best then return best[1], best[2] end
+end
+
+-- the player's resurrection spell, while it is learned: name, spellID (rank 1), ranks (every learned
+-- rank, { spellID, rank text }, in spellbook order); nil while unlearned or for other classes
+function ClickCasting.ResurrectionSpell()
+    local _, class = UnitClass("player")
+    local spellID = class and RES.spells[class]
+    local name = spellID and C_Spell.GetSpellName(spellID)
+    if not name then return end
+    local ranks = LearnedRanks(name)
     if #ranks == 0 then return end
     return name, spellID, ranks
+end
+
+-- a spell's name with its rank, as /cast takes it ("Renew(Rank 3)")
+local function WithRank(name, rank)
+    return rank and (name .. "(" .. rank .. ")") or name
+end
+
+-- what a binding casts, by name with its rank: Forever's CastSpellByID and a bare name cast the
+-- same rank whatever is chosen, only "Name(Rank N)" casts that rank. A ranked spell whose rank
+-- text isn't loaded yet stays its spellID (SPELLS_CHANGED applies again once it is).
+local function CastName(selection)
+    if type(selection) == "number" then
+        local name, rank = C_Spell.GetSpellName(selection), C_Spell.GetSpellSubtext(selection)
+        if not name then return selection end
+        if type(rank) == "string" and rank ~= "" then return WithRank(name, rank) end
+        return selection
+    end
+    local name = type(selection) == "string" and selection:match("^" .. HIGHEST_RANK_PREFIX .. "(.+)$")
+    if not name then return end
+    -- Highest Rank: the highest rank learned now, so a new rank takes over once it is learned
+    local _, rank = HighestRank(LearnedRanks(name))
+    return WithRank(name, rank)
 end
 
 -- what a rank choice casts: "off" nothing; a learned rank's spellID that rank ("Resurrection(Rank 2)");
@@ -106,9 +145,10 @@ local function ResurrectionCast(choice)
     local name, spellID, ranks = ClickCasting.ResurrectionSpell()
     if not name then return end
     for _, rank in ipairs(ranks) do
-        if rank[1] == choice and rank[2] then return name .. "(" .. rank[2] .. ")", spellID end
+        if rank[1] == choice and rank[2] then return WithRank(name, rank[2]), spellID end
     end
-    return name, spellID
+    local _, highest = HighestRank(ranks)
+    return WithRank(name, highest), spellID
 end
 
 -- what one click resurrects with: { button, modifier, name (with its rank), texture }; nil while click
@@ -142,14 +182,8 @@ local function ResurrectionMacro(button, modifier, selection)
     local res = "[@mouseover,dead,help,nocombat] " .. entry.name
     if selection == nil and modifier == "none" then selection = ACTION_PREFIX .. (DEFAULT_CLICKS[button] or "") end
     local action = type(selection) == "string" and ACTION_BY_VALUE[selection]
-    local spell
-    if type(selection) == "number" then
-        spell = C_Spell.GetSpellName(selection)
-        local rank = C_Spell.GetSpellSubtext(selection)
-        if spell and type(rank) == "string" and rank ~= "" then spell = spell .. "(" .. rank .. ")" end
-    elseif type(selection) == "string" and not action then
-        spell = selection:match("^" .. HIGHEST_RANK_PREFIX .. "(.+)$")
-    end
+    local spell = CastName(selection)
+    if type(spell) == "number" then spell = C_Spell.GetSpellName(spell) end
     if spell then return "/cast " .. res .. "; [@mouseover] " .. spell end
     local line = action and RES.fallback[action.id]
     return "/cast " .. res .. (line and ("\n" .. line) or "")
@@ -163,8 +197,7 @@ local function ApplyFrame(frame)
         local buttonAssignments = assignments[button]
         for _, modifier in ipairs(MODIFIERS) do
             local selection = enabled and buttonAssignments[modifier]
-            local spell = type(selection) == "number" and selection
-                or type(selection) == "string" and selection:match("^" .. HIGHEST_RANK_PREFIX .. "(.+)$")
+            local spell = selection and CastName(selection)
             local key = button .. modifier
             local prefix = modifier == "none" and "" or modifier .. "-"
             local action = type(selection) == "string" and ACTION_BY_VALUE[selection]
@@ -348,12 +381,13 @@ end
 
 local events = CreateFrame("Frame")
 events:RegisterEvent("PLAYER_REGEN_ENABLED")
--- (a resurrection learned at a trainer, or its name known only once the spellbook loads)
+-- (a new rank learned at a trainer moves Highest Rank bindings to it; a resurrection's name is known
+-- only once the spellbook loads)
 events:RegisterEvent("SPELLS_CHANGED")
 events:SetScript("OnEvent", function(_, event)
     if event == "PLAYER_REGEN_ENABLED" and pending then
         ClickCasting.Apply()
-    elseif event == "SPELLS_CHANGED" and IsEnabled() and ResSettings().enabled == true then
+    elseif event == "SPELLS_CHANGED" and IsEnabled() then
         ClickCasting.Apply()
     end
 end)

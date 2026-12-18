@@ -69,7 +69,7 @@ function Widget:SetPoint(point, ...)
     end
     self.points[#self.points + 1] = { point, ... }
 end
-function Widget:ClearAllPoints() self.points = {} end
+function Widget:ClearAllPoints() self.points = {}; self.allPoints = nil end
 function Widget:SetAllPoints(target) self.allPoints = target or self.parent end
 function Widget:GetPoint(index) return unpack(self.points[index or 1] or {}) end
 function Widget:GetNumPoints() return #self.points end
@@ -83,6 +83,7 @@ function Widget:GetTop() return self.top or 500 end
 function Widget:GetBottom() return self.bottom or (self:GetTop() - self:GetHeight()) end
 function Widget:GetLeft() return self.left or 0 end
 function Widget:GetRight() return self.right or (self:GetLeft() + self:GetWidth()) end
+function Widget:GetRect() return self:GetLeft(), self:GetBottom(), self:GetWidth(), self:GetHeight() end
 function Widget:GetCenter() return (self:GetLeft() + self:GetRight()) / 2, (self:GetBottom() + self:GetTop()) / 2 end
 function Widget:SetScale(value) self.scale = value end
 function Widget:GetScale() return self.scale or 1 end
@@ -95,6 +96,7 @@ function Widget:SetAlpha(value) self.alpha = value end
 function Widget:GetAlpha() return self.alpha or 1 end
 function Widget:GetEffectiveAlpha() return self:GetAlpha() * (self.parent and self.parent:GetEffectiveAlpha() or 1) end
 function Widget:IsForbidden() return false end
+function Widget:IsProtected() return self.protected or false end
 function Widget:EnableMouse(value) self.mouseEnabled = value end
 function Widget:IsMouseEnabled() return self.mouseEnabled ~= false end
 function Widget:IsMouseOver() return self.mouseOver == true end
@@ -189,7 +191,12 @@ function Widget:SetStatusBarColor(...) self.barColor = { ... } end
 function Widget:GetStatusBarColor() return unpack(self.barColor or { 1, 1, 1, 1 }) end
 function Widget:SetReverseFill(value) self.reverseFill = value end
 function Widget:GetReverseFill() return self.reverseFill == true end
-function Widget:SetBackdrop(value) self.backdrop = value end
+-- (as Blizzard's mixin: the table itself is kept as backdropInfo; the same table again is no rebuild)
+function Widget:SetBackdrop(value)
+    if value and value == self.backdropInfo then return end
+    self.backdrop, self.backdropInfo = value, value
+    self.backdropBuilds = (self.backdropBuilds or 0) + 1
+end
 function Widget:GetBackdrop() return self.backdrop end
 function Widget:SetBackdropColor(...) self.backdropColor = { ... } end
 function Widget:GetBackdropColor() return unpack(self.backdropColor or { 1, 1, 1, 1 }) end
@@ -300,7 +307,25 @@ function UI:load(path, ns)
         ns.AfterSettingsLoaded = function(fn) fn() end
         ns.SettingsReady = function() return true end
     end
+    -- (Compat.lua loads right after Core.lua in the TOC: every module may read ns.Compat)
+    if ns and ns.Compat == nil and path ~= "Compat.lua" then
+        ns.Compat = false   -- (no second try while it loads)
+        self:load("Compat.lua", ns)
+    end
+    -- (LoadCheck.lua's chat line, for a test without it)
+    if ns and ns.Print == nil then
+        local env = self.env
+        ns.Print = function(text, isError)
+            text = tostring(text or "")
+            if isError then text = "|cffff4040" .. text .. "|r" end
+            local out = env and env.print or print
+            out("|cff00ccffFlareUI:|r " .. text)
+        end
+    end
     -- (Core.lua's menu lines, out of a fight, for a test without Core)
+    if ns and ns.MenuLinesAllowed == nil then
+        ns.MenuLinesAllowed = function() return not self.combat end
+    end
     if ns and ns.MenuDivider == nil then
         ns.MenuDivider = function(description) return description:CreateDivider() end
         ns.MenuTitle = function(description, text, ...) return description:CreateTitle(text, ...) end
@@ -308,6 +333,9 @@ function UI:load(path, ns)
     local results = { setfenv(assert(loadfile(path)), self.env)("FlareUI", ns) }
     -- Core.lua's gate closed as at a real login: open, unless the test checks the gate itself
     if path == "Core.lua" and ns and ns.SettingsLoadedNow and not ns.keepSettingsHeld then ns.SettingsLoadedNow() end
+    -- (tests hand single buttons to an aura group's initializer, not Blizzard's batch of 10: no bare spares;
+    -- core-aura-lifecycle sets the real batch to test them)
+    if path == "Core.lua" and ns and ns.AuraGroups then ns.AuraGroups.BATCH = 0 end
     return unpack(results)
 end
 function UI:find(predicate)

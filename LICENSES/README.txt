@@ -14,6 +14,8 @@ Libraries (Libs/)
   FlareEditMode
       FlareUI's modified fork of LibEditMode by Adrian L Lange (p3lim), distributed under the
       derivative-works terms of its licence ................ Libs/FlareEditMode/LICENSE.txt
+  LibActionButton-1.0 (unmodified)
+      Hendrik "nevcairiel" Leppkes, BSD 3-Clause ........... LibActionButton-1.0_BSD-3-Clause.txt
 
 Code
   The CVar list in Modules/TweaksCVars.lua
@@ -26,12 +28,19 @@ Code
   The roll and loot history handling in Modules/LootRolls.lua
       ForeverLootRoll by AKIMRX, MIT License
       https://www.curseforge.com/wow/addons/foreverlootroll ... ForeverLootRoll.txt
+  Range checks kept on for FlareUI's own action bars in Modules/ActionBarsOwn.lua
+      VoidBars by Vede, MIT License
+      https://www.curseforge.com/wow/addons/voidbars ........... VoidBars.txt
   The buff proc spell IDs and the Cooldown Manager reading idea in Modules/ProcGlow.lua
       ProcDoc by wsmaxcy, free to use, modify or share (its README)
       https://github.com/wsmaxcy/ProcDoc
   The idea behind Bar Edge Glow in Modules/UnitFrames.lua (a line and glow at the fill's
   front); FlareUI's own code and art, no files copied
       Smooth Animated Bars by Jordan, MIT License
+  Controller fixes, ideas only, no files copied: hiding Blizzard's tracker with an animation
+  in Modules/ObjectiveTracker.lua; reading Blizzard's error window in LoadCheck.lua; the quiet
+  taint watch in TaintWatch.lua
+      ImprovedForever, MIT License; GamepadXIV, BSD 3-Clause License; EasyController, MIT License
 
 Art (Media/Bars/)
   FlareUI-Forever.tga, FlareUI-Forever-Mirrored.tga (the FlareUI Forever bar texture),

@@ -126,8 +126,12 @@ function CM.Started()
     return startedOn
 end
 
+-- (asked by every icon at every global cooldown, up to three times each: the game's option is kept, not read
+-- each time. The CVAR_UPDATE watch and CM:Refresh ask it again. 12-16, audit C1)
 local function On()
-    return CM.Enabled() and CM.BlizzardOn()
+    if not CM.Enabled() then return false end
+    if CM.blizzOn == nil then CM.blizzOn = CM.BlizzardOn() end
+    return CM.blizzOn
 end
 
 --------------------------------------------------
@@ -239,6 +243,10 @@ local function StyleIcon(item)
     b:SetBackdropBorderColor(c.r, c.g, c.b, c.a or 1)
     -- over the cooldown swipe
     b:SetFrameLevel(item:GetFrameLevel() + 2)
+    -- the stack and charge counts over that border: Blizzard's sit one level up, under it, where the border's
+    -- corner covered them
+    if item.Applications and item.Applications.SetFrameLevel then item.Applications:SetFrameLevel(item:GetFrameLevel() + 3) end
+    if item.ChargeCount and item.ChargeCount.SetFrameLevel then item.ChargeCount:SetFrameLevel(item:GetFrameLevel() + 3) end
     -- Stack Count and Cooldown Numbers (Fonts tab)
     SetFont(item.Applications and item.Applications.Applications, db.stackFont)
     SetFont(item.ChargeCount and item.ChargeCount.Current, db.stackFont)
@@ -368,7 +376,7 @@ function CM.GrowPoint(grow, i, count, step, horizontal, reversed)
 end
 
 -- The i-th of count shown frames in lines of stride: its line centred, the lines from the top (columns: from the left);
--- up: from the bottom (columns: from the right), the next line above (Manadroid 12-01, From the Middle, Rows Up)
+-- up: from the bottom (columns: from the right), the next line above (From the Middle, Rows Up)
 function CM.LinePoint(i, count, stride, step, lineStep, horizontal, reversed, up)
     local line = math_floor((i - 1) / stride)
     local inLine = math.min(stride, count - line * stride)
@@ -383,7 +391,7 @@ function CM.LinePoint(i, count, stride, step, lineStep, horizontal, reversed, up
     return "LEFT", across, along
 end
 
--- From the Middle (johnivve, 7.1): Blizzard sizes the viewer to the spells it tracks, and Edit Mode keeps
+-- From the Middle: Blizzard sizes the viewer to the spells it tracks, and Edit Mode keeps
 -- it pinned by its saved point, so a viewer pinned by its left edge shrinks to the left and the icons
 -- centred in it went with it. The line centres on the middle of the box as the player last left it in
 -- Edit Mode (placed: its size when Edit Mode closed, CM.NotePlaced): shifted by half the difference,
@@ -418,6 +426,12 @@ local function Move(item, viewer, point, x, y)
     if not (Readable(was) and Number(wasX) and Number(wasY)) then return end
     if not Own(p, viewer, was, relative, wasX, wasY) then
         p.b1, p.b2, p.b3, p.b4, p.b5 = was, relative, relativePoint, wasX, wasY
+    end
+    -- (already there, by FlareUI's last move: nothing to do. Each icon shown or hidden moved every icon again,
+    -- and each SetPoint lays the icon out again. 12-16, audit C2)
+    if relativePoint == point and Own(p, viewer, was, relative, wasX, wasY)
+        and math_abs(x - wasX) < 0.01 and math_abs(y - wasY) < 0.01 then
+        return
     end
     item:ClearAllPoints()
     item:SetPoint(point, viewer, point, x, y)
@@ -565,7 +579,7 @@ function CM.GrowSetting(key)
             local values = { { text = L["Blizzard"], value = "blizzard", isRadio = true } }
             if GROW_LINES[key] then
                 values[2] = { text = L["From the Middle"], value = "CENTER", isRadio = true }
-                -- (Manadroid 12-01) the next row above the first (columns: the next to the left)
+                -- the next row above the first (columns: the next to the left)
                 values[3] = { text = horizontal and L["From the Middle, Rows Up"] or L["From the Middle, Columns Left"], value = "CENTER_UP", isRadio = true }
                 return values
             end
@@ -709,6 +723,56 @@ local function EffectCooldown(item)
     p.effect:SetCooldownFromDurationObject(duration)
 end
 
+-- Cooldown Flash (MITTS 12-16): the action bars' burst on an Essential or Utility icon as its ability's
+-- cooldown ends, by the same rules (ActionBars.lua OnUpdateCooldown): the cooldown is timed here, from seen to
+-- its end seen, and only one at least the picked length (never a global cooldown, nor one ending with it)
+-- flashes. Saved as "off", or the shortest cooldown in seconds ("0": any length past the global cooldown).
+function CM.FlashSpan(db)
+    local v = db and db.cooldownFlash
+    if v == nil or v == "off" then return nil end
+    local AB = ns.ActionBars
+    return math.max(AB and AB.GCD_LOCK or 2, tonumber(v) or 0)
+end
+function CM.CheckFlash(item)
+    local p = Pieces(item)
+    local AB = ns.ActionBars
+    local span = CM.FlashSpan(GetDb())
+    if not (span and On() and AB and AB.PlayBurst) then p.cdAt = nil return end
+    local info = item.cooldownInfo
+    local id = type(info) == "table" and (Readable(info.overrideSpellID) and info.overrideSpellID or info.spellID) or nil
+    if not (Readable(id) and type(id) == "number") then p.cdAt, p.cdSpell = nil, nil return end
+    local ok, cd = pcall(C_Spell.GetSpellCooldown, id)
+    if not (ok and type(cd) == "table" and Readable(cd.isActive)) then return end
+    local onCD = cd.isActive and not (AB.IsGlobalLock and AB.IsGlobalLock(cd)) or false
+    -- (another spell on the frame is no cooldown ending)
+    local same = p.cdSpell == id
+    p.cdSpell = id
+    local now = GetTime()
+    if onCD then
+        if not (p.cdAt and same) then p.cdAt = now end
+    elseif p.cdAt then
+        local at = p.cdAt
+        p.cdAt = nil
+        if same and now - at >= span and not (AB.EndsWithGcd and AB.EndsWithGcd(now))
+            and not (AB.BurstQuiet and AB.BurstQuiet(now)) then
+            AB.PlayBurst(item)
+        end
+    end
+end
+-- the game sends no event as a cooldown ends: the icon's cooldown frame says it, and a moment later the
+-- client may still report it running
+function CM.HookFlash(item)
+    local p = Pieces(item)
+    local cooldown = item.Cooldown
+    if p.flashHooked or not (cooldown and cooldown.HookScript) then return end
+    p.flashHooked = true
+    if ns.ActionBars and ns.ActionBars.WatchGcd then ns.ActionBars.WatchGcd() end
+    cooldown:HookScript("OnCooldownDone", function()
+        CM.CheckFlash(item)
+        if p.cdAt then C_Timer.After(0.1, function() CM.CheckFlash(item) end) end
+    end)
+end
+
 -- (after each pass of Blizzard's over the icon's cooldown, where it paints the swipe again or clears
 -- the cooldown: the icon may show another spell, or nothing, by then)
 local function HookSwipe(item)
@@ -718,6 +782,7 @@ local function HookSwipe(item)
     hooksecurefunc(item, "RefreshSpellCooldownInfo", function()
         Soften(item)
         EffectCooldown(item)
+        CM.CheckFlash(item)
     end)
 end
 
@@ -728,15 +793,15 @@ end
 -- built again only after a bar or a binding changed. A spell on no bar, or bound without a bar, has
 -- no key to show.
 --------------------------------------------------
-local KEY_BARS = ns.ACTION_BAR_PREFIXES   -- (Core.lua)
+local KEY_BARS = ns.ACTION_BAR_PREFIXES   -- (Shared.lua)
 local KEY_EVENTS = { "UPDATE_BINDINGS", "ACTIONBAR_SLOT_CHANGED", "ACTIONBAR_PAGE_CHANGED", "UPDATE_BONUS_ACTIONBAR",
                      "UPDATE_SHAPESHIFT_FORM", "SPELLS_CHANGED", "PLAYER_ENTERING_WORLD" }
 local keys, keysStale, keyWatch, keysQueued = {}, true, nil, false
 
--- (kept: asked for every icon on each pass and each key press; Core.lua)
+-- (kept: asked for every icon on each pass and each key press; Shared.lua)
 local SpellName = ns.SpellNameOf
 
--- the spell in a button's slot (a spell, or a macro that casts one; Core.lua)
+-- the spell in a button's slot (a spell, or a macro that casts one; Shared.lua)
 local function ButtonSpell(button)
     return (ns.SlotSpell(button.action))
 end
@@ -781,13 +846,15 @@ local function BuildKeys()
     keysStale = false
     local AB = ns.ActionBars
     if not (AB and AB.BindingKey and AB.ShortenKey) then return end
+    -- (short as on the buttons: Button Text's Clean Keybinds)
+    local text = AB.KeyText or AB.ShortenKey
     -- the first bar with the spell wins
     for _, prefix in ipairs(KEY_BARS) do
         for i = 1, 12 do
             local button = _G[prefix .. i]
             local key = button and AB.BindingKey(button)
             local id = key and key ~= "" and ButtonSpell(button)
-            if id then NoteSpell(keys, id, AB.ShortenKey(key)) end
+            if id then NoteSpell(keys, id, text(key)) end
         end
     end
 end
@@ -837,7 +904,10 @@ local function WatchKeys()
                 for name in pairs(ABILITY_VIEWERS) do UpdateKeys(name) end
             end
         end
-        keyWatch:SetScript("OnEvent", function()
+        keyWatch:SetScript("OnEvent", function(_, event, slot)
+            -- a mouseover macro drawn again: the same spell on the same key (Shared.lua)
+            if event == "ACTIONBAR_SLOT_CHANGED" and ns.MacroRedraw(slot) then return end
+            if event == "UPDATE_SHAPESHIFT_FORM" and ns.FormRepeat() then return end   -- (the same form again)
             keysStale = true
             if keysQueued then return end
             keysQueued = true
@@ -917,7 +987,7 @@ end
 -- A new Icon Shape reaches the viewer only at Blizzard's next layout: until then its box kept the old
 -- height, and the icons jumped when the layout came (leaving Edit Mode). So the rows and the box get
 -- here what that layout will give them; was: the icons' height before. Anything unreadable, or a box
--- that is not whole rows of icons: left to Blizzard, as before.
+-- that is not whole rows of icons: left to Blizzard.
 local function Reflow(name, was)
     local viewer = _G[name]
     if not viewer or InCombatLockdown() then return end
@@ -952,9 +1022,12 @@ local function ApplyItem(name, item)
     if db.skin then VIEWERS[name](item) end
     if Grow(name) ~= "blizzard" then HookArrange(name, item) end
     if ABILITY_VIEWERS[name] then
-        if db.softOverlay or db.effectCooldown then HookSwipe(item) end
+        local flash = CM.FlashSpan(db) ~= nil
+        if db.softOverlay or db.effectCooldown or flash then HookSwipe(item) end
+        if flash then CM.HookFlash(item) end
         Soften(item)
         EffectCooldown(item)
+        CM.CheckFlash(item)
         UpdateKey(item)
         -- (a frame Blizzard hands to another spell while its key is held)
         local push = Pieces(item).push
@@ -971,6 +1044,7 @@ end
 
 -- every frame showing now (a settings change, or the viewer was already up)
 function CM:Refresh()
+    CM.blizzOn = nil   -- (On asks the game's option again)
     styleRun = styleRun + 1
     -- (switched on but not started yet: the frames would be styled without the hooks that keep them so)
     if not (self.initialized and On()) then return end
@@ -1081,6 +1155,7 @@ function CM:Init()
     watch:SetScript("OnEvent", function(_, _, name)
         -- turned on in Blizzard's options later this session: skinned from then on
         if name ~= "cooldownViewerEnabled" then return end
+        CM.blizzOn = nil   -- (On asks the option again)
         if On() then EventUtil.ContinueOnAddOnLoaded("Blizzard_CooldownViewer", Hook) end
         if ns.SettingsPanel and ns.SettingsPanel.Refresh then pcall(ns.SettingsPanel.Refresh, ns.SettingsPanel) end
     end)

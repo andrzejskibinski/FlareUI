@@ -42,7 +42,7 @@ for _, path in ipairs({
     "tweaks.autoDelete", "tweaks.autoRepair", "tweaks.enabled",
     "tweaks.fasterCameraZoom", "tweaks.fasterLoot", "tweaks.hideErrors",
     "tweaks.hideTips", "tweaks.hideZoneText", "tweaks.maxCameraZoom", "tweaks.moveAnyFrame",
-    "tweaks.moveLootToasts", "tweaks.nameplateCombo", "tweaks.nameplateQuest",
+    "tweaks.moveLootToasts", "tweaks.moveObjectives", "tweaks.nameplateCombo", "tweaks.nameplateQuest",
     "tweaks.sellJunk", "tweaks.syncUI", "tweaks.trainAll", "tweaks.way",
     "unitframes.auraStyle", "unitframes.auraTimer", "unitframes.classColor", "unitframes.enabled",
     "unitframes.palette",
@@ -258,7 +258,7 @@ ns.OLD_DEFAULTS_V2 = {
     ["objectivetracker.hideScrollBar"] = false, ["objectivetracker.playButtons"] = false,
     ["objectivetracker.colorNames"] = false, ["objectivetracker.hideFinished"] = false,
     -- Chat
-    ["chat.unreadGlow"] = "say,yell,party,raid,guild,whisper,channel", ["chat.whisperSound"] = "off",
+    ["chat.unreadGlow"] = "say,yell,party,raid,guild,whisper,channel", ["chat.whisperSound"] = "whisper",
     ["chat.shortChannels"] = false, ["chat.formatPlayer"] = false, ["chat.formatNPC"] = false,
     ["chat.whisperMarkers"] = false,
     -- Tooltips
@@ -285,8 +285,13 @@ ns.OLD_DEFAULTS_V3 = {
     ["unitframes.resource.bars.mana.smoothBars"] = false, ["unitframes.resource.bars.mana.barEdgeGlow"] = false,
     ["objectivetracker.width"] = 250, ["objectivetracker.maxHeight"] = 300, ["objectivetracker.questGap"] = 9,
 }
--- each pass: its table and the flag that it ran (both run once; a new install skips both)
-ns.DEFAULTS_PASSES = { { flag = "defaultsV2", old = ns.OLD_DEFAULTS_V2 }, { flag = "defaultsV3", old = ns.OLD_DEFAULTS_V3 } }
+-- new players start with no Main Tank frames
+ns.OLD_DEFAULTS_V4 = {
+    ["unitframes.raid.mainTanks.enabled"] = true,
+}
+-- each pass: its table and the flag that it ran (each runs once; a new install skips them all)
+ns.DEFAULTS_PASSES = { { flag = "defaultsV2", old = ns.OLD_DEFAULTS_V2 }, { flag = "defaultsV3", old = ns.OLD_DEFAULTS_V3 },
+                       { flag = "defaultsV4", old = ns.OLD_DEFAULTS_V4 } }
 -- each unit frame style keeps its own setup of these (UnitFramesRing.lua styleProfiles)
 local PER_STYLE = { units = true, party = true, totems = true }
 

@@ -64,6 +64,9 @@ local C = {
     UNTRACKED_ALPHA = 0.55, -- Show Untracked Quests: how bright an untracked quest's text is
     -- Quest animations: px a quest slides, seconds for it to move, leave, and for a sheen to cross
     SLIDE = 24, MOVE_TIME = 0.25, LEAVE_TIME = 0.3, SHEEN_TIME = 0.6, SHEEN_WIDTH = 36,
+    -- Quest Complete Sound: seconds after zoning in or accepting a quest in which a quest turning complete
+    -- is only noted (the log may still be filling in)
+    SOUND_GRACE = 5,
     -- the header, zone headings and quest titles in Blizzard's yellow (NORMAL_FONT_COLOR):
     -- not the tracker's darker title gold (OBJECTIVE_TRACKER_BLOCK_HEADER_COLOR), it looked dull
     HEADING = { 1, 0.82, 0 },
@@ -153,6 +156,9 @@ local state = {
     arriving = {}, seen = {}, tops = {}, sheens = {}, pass = 0,   -- pass: renders so far (state.seen)
     zoneCounts = {}, fonts = {},   -- reused by every render
     voicePlayed = {},              -- quests whose voice line has played or been stopped this session
+    onMap = {},                    -- by questID: IsOnMap as last read on the player's own map (OT.OnPlayerMap)
+    -- Quest Complete Sound (OT.CompleteSound), by questID: complete as last read, the sound played, accepted when
+    complete = {}, sounded = {}, acceptedAt = {},
 }
 -- builders shared by the tracker and the settings preview's sample (OT.CreateSample)
 local Build = {}
@@ -372,6 +378,24 @@ function OT.SortsByDistance(db)
     return db and db.sortByDistance and not db.zoneFirst or false
 end
 
+-- C_QuestLog.IsOnMap answers for the map the quest system is set to, and Blizzard's quest log sets it
+-- to the world map's (QuestLogMixin:SyncQuestSystemWithCurrentMap). A click on a quest opens the map on
+-- that quest's zone, which moved "here" there: the list jumped and Current Zone Only dropped quests.
+-- Read only while the quest system is on the player's map; otherwise each quest keeps its last answer.
+function OT.QuestMapIsPlayers()
+    local poi = C_QuestLog.GetMapForQuestPOIs and C_QuestLog.GetMapForQuestPOIs()
+    local player = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+    return not (poi and player) or poi == player
+end
+
+function OT.OnPlayerMap(questID, trusted)
+    if not trusted then return state.onMap[questID] or false end
+    local onMap = C_QuestLog.IsOnMap(questID)
+    onMap = (canaccessvalue(onMap) and onMap) and true or false
+    state.onMap[questID] = onMap
+    return onMap
+end
+
 local function Distance(questID)
     local distSq, onContinent = C_QuestLog.GetDistanceSqToQuest(questID)
     return (distSq and onContinent) and distSq or math_huge
@@ -400,10 +424,68 @@ local function ReadLog()
     state.logCount, state.logTracked = count, tracked
 end
 
+-- What a render shows of the log, as one string (after ReadLog). QUEST_LOG_UPDATE fires on every map or
+-- log open and in bursts with nothing new: a burst of only that event whose string matches the last
+-- render's skips the redraw (Audit 12-16 Q5, the way Questie and DaylightUI do). Any other event, a
+-- setting or a click redraws as before.
+OT.keyBuf = {}
+function OT.LogKey()
+    local buf = OT.keyBuf
+    wipe(buf)
+    local n = 0
+    local function add(v) n = n + 1; buf[n] = tostring(v) end
+    for _, info in ipairs(logBuf) do
+        add(info.questID); add(info.title); add(info.level); add(info.isCollapsed); add(info.isHidden)
+        add(info.ftWatched); add(info.isOnMap); add(info.difficultyLevel); add(info.suggestedGroup)
+        local id = info.questID
+        if not info.isHeader and id and id > 0 then
+            local complete = C_QuestLog.IsComplete(id)
+            add(complete)
+            for _, obj in ipairs(C_QuestLog.GetQuestObjectives(id) or {}) do
+                add(obj.text); add(obj.finished); add(obj.numFulfilled)
+            end
+            if complete then
+                add(GetQuestLogCompletionText(info.ftLogIndex)); add(C_QuestLog.GetNextWaypointText(id))
+            end
+            if info.ftWatched then add((GetQuestLogSpecialItemInfo(info.ftLogIndex))) end
+        end
+    end
+    -- (a timed quest's time left: while one runs, each update redraws, as before)
+    for _, t in ipairs(C_QuestLog.GetQuestTimers() or {}) do add(t.questID); add(t.questTimer) end
+    add(GetNumAutoQuestPopUps and GetNumAutoQuestPopUps() or 0)
+    return table.concat(buf, "\31", 1, n)
+end
+
 -- (after ReadLog)
 local function QuestCount()
     local max = C_QuestLog.GetMaxNumQuestsCanAccept and C_QuestLog.GetMaxNumQuestsCanAccept() or nil
     return state.logCount, max
+end
+
+-- Quest Complete Sound: one sound when a quest in the log turns complete (every objective done), from the
+-- walk ReadLog just made. A quest is noted the first time it is seen, so none sounds at login, on a reload or
+-- for a quest already complete when you accept it; none while the log fills in after zoning in or an accept
+-- (C.SOUND_GRACE); and never twice for one quest until it leaves the log. Off forgets all, so turning it on
+-- later starts afresh.
+function OT.CompleteSound(db)
+    local was, sounded = state.complete, state.sounded
+    local pick = db and db.completeSound or "off"
+    if pick == "off" then wipe(was) return end
+    local now = GetTime()
+    local settling = now - (state.enteredAt or 0) < C.SOUND_GRACE
+    local play
+    for _, info in ipairs(logBuf) do
+        local id = info.questID
+        if id and id > 0 and not (info.isHeader or info.isHidden or info.isTask or info.isBounty) then
+            local complete = C_QuestLog.IsComplete(id) and true or false
+            if complete and was[id] == false and not settling and not sounded[id]
+                and now - (state.acceptedAt[id] or 0) >= C.SOUND_GRACE then
+                sounded[id], play = true, true
+            end
+            was[id] = complete
+        end
+    end
+    if play and ns.PlayAlertSound then ns.PlayAlertSound(pick) end
 end
 
 local function ByOrder(a, b)
@@ -510,6 +592,7 @@ local function CollectQuests(db)
     -- (dimmed, after the tracked ones; with no zone headings, after every tracked quest). Tracking is never changed here
     local showUntracked = db.showUntracked
     local byDistance = OT.SortsByDistance(db)
+    local trusted = OT.QuestMapIsPlayers()
     state.untrackedShown = false
     for _, info in ipairs(logBuf) do
         local questID = info.questID
@@ -517,8 +600,7 @@ local function CollectQuests(db)
             and not info.isTask and not info.isBounty and canaccessvalue(questID) and type(questID) == "number" and questID > 0
         local here
         if loose then
-            local onMap = C_QuestLog.IsOnMap(questID)
-            here = (header and zoneNames[header]) or (canaccessvalue(onMap) and onMap)
+            here = (header and zoneNames[header]) or OT.OnPlayerMap(questID, trusted)
             loose = here and true or false
         end
         if info.isHeader then
@@ -530,7 +612,7 @@ local function CollectQuests(db)
                 watched = watched + 1
                 sortIDs[watched], sortDist[watched] = info.questID, distance
             end
-            if here == nil then here = (header and zoneNames[header]) or C_QuestLog.IsOnMap(info.questID) end
+            if here == nil then here = (header and zoneNames[header]) or OT.OnPlayerMap(info.questID, trusted) end
             -- a running timer stays listed outside its zone
             if here or not db.zoneOnly or questTimers[info.questID] then
                 info.ftUntracked = loose and true or false
@@ -677,8 +759,8 @@ function OT.PickForQuestLog()
     end
 end
 
--- (rin1842 12-01) A quest log addon that takes Blizzard's tracker clicks catches the map's quest details call, which
--- the click below no longer makes (QT-1). One with a public way to open a quest gets the click instead, unless
+-- A quest log addon that takes Blizzard's tracker clicks catches the map's quest details call, which the click
+-- below doesn't make (it opens the details popup, see OpenQuest). One with a public way to open a quest gets the click instead, unless
 -- its own setting leaves tracker clicks to Blizzard or sends them to the map (those keep the details popup).
 OT.QUEST_LOG_MODES = { questlog = true, detail = true }
 function OT.OtherQuestLog()
@@ -689,6 +771,12 @@ function OT.OtherQuestLog()
     if not OT.QUEST_LOG_MODES[mode] then return nil end
     return function(questID)
         local ok, opened = pcall(api.OpenQuest, api, questID)
+        -- OpenQuest only selects the quest: with the log already open its details keep the old one.
+        -- Kerzo's own tracker click shows the details panel and redraws after selecting.
+        if ok and opened and type(log) == "table" then
+            if type(log.ActivarPanel) == "function" then pcall(log.ActivarPanel, log, "VisorDetalle") end
+            if type(log.Refrescar) == "function" then pcall(log.Refrescar, log) end
+        end
         return ok and opened
     end
 end
@@ -713,7 +801,7 @@ local function OpenQuest(questID)
         -- Blizzard's own tracker opens the map and details untainted where it can (OT.ShowSecureClick, a
         -- plain left click). Its parked tracker only builds the quests that fit in its height, so most
         -- have no header to click: those open from here (else the click only shows "Open your quest
-        -- log" and does nothing). (12-01 audit QT-1) The quest's details popup, which leaves the world map
+        -- log" and does nothing). The quest's details popup, which leaves the world map
         -- alone: opening the map from addon code taints it for the session, and a map opened in a fight
         -- later gets its pins blocked (see the map note further down).
         local other = OT.OtherQuestLog()
@@ -912,6 +1000,11 @@ end
 
 local function ShowQuestMenu(owner, questID)
     MenuUtil.CreateContextMenu(owner, function(_, root)
+        -- Blizzard's standard tracker menu tag out of combat so addons hooking Menu.ModifyMenu can add
+        -- quest actions without injecting dividers while Forever's Combat restriction is active
+        if root.SetTag and (not ns.MenuLinesAllowed or ns.MenuLinesAllowed()) then
+            root:SetTag("MENU_QUEST_OBJECTIVE_TRACKER")
+        end
         ns.MenuTitle(root, C_QuestLog.GetTitleForQuestID(questID) or "?")
         local focused = C_SuperTrack.GetSuperTrackedQuestID() == questID
         root:CreateButton(focused and TEXT.unfocus or TEXT.focus, function() ToggleFocus(questID) end)
@@ -945,10 +1038,26 @@ local function ShowQuestMenu(owner, questID)
     end)
 end
 
+-- A tracked recipe opened from the tracker (Q14): never in a fight (the professions window can't open
+-- there), and a recipe of a profession you haven't learned is only shown, as Blizzard's tracker does
+function OT.OpenRecipe(recipeID)
+    if not recipeID or InCombatLockdown() then return end
+    local learned = true
+    if C_TradeSkillUI.IsRecipeProfessionLearned then
+        local ok, known = pcall(C_TradeSkillUI.IsRecipeProfessionLearned, recipeID)
+        learned = not ok or known ~= false
+    end
+    if not learned and Professions and Professions.InspectRecipe then
+        Professions.InspectRecipe(recipeID)
+    elseif learned then
+        C_TradeSkillUI.OpenRecipe(recipeID)
+    end
+end
+
 local function ShowRecipeMenu(owner, recipeID, name)
     MenuUtil.CreateContextMenu(owner, function(_, root)
         ns.MenuTitle(root, name)
-        root:CreateButton(TEXT.openRecipe, function() C_TradeSkillUI.OpenRecipe(recipeID) end)
+        root:CreateButton(TEXT.openRecipe, function() OT.OpenRecipe(recipeID) end)
         root:CreateButton(TEXT.untrack, function() C_TradeSkillUI.SetRecipeTracked(recipeID, false, false) end)
     end)
 end
@@ -1134,7 +1243,7 @@ local function OnLineClick(self, button)
         elseif IsShiftKeyDown() then
             C_TradeSkillUI.SetRecipeTracked(self.recipeID, false, false)
         else
-            C_TradeSkillUI.OpenRecipe(self.recipeID)
+            OT.OpenRecipe(self.recipeID)
         end
         return
     end
@@ -1184,7 +1293,20 @@ end
 -- line's height.
 function Build.LineLook(line, text, kind, cfg, color, w, wrap)
     -- a new font: text and colour are written again too
-    if ApplyFont(line.text, cfg, kind == "objective" and 11 or 12) then line.ftText, line.ftColor = false, false end
+    local newFont = ApplyFont(line.text, cfg, kind == "objective" and 11 or 12)
+    if newFont then line.ftText, line.ftColor = false, false end
+    -- nothing that sets its height changed (font, wrap, text, width): the height it had, not measured
+    -- again (12-16 audit Q6: every line was measured on every redraw)
+    -- (a font file that came in late redraws its text: ns.FontRedraw.gen, measured again then)
+    local fontGen = ns.FontRedraw and ns.FontRedraw.gen or 0
+    if not newFont and line.ftHeight and line.ftGen == fontGen and line.ftWrap == wrap and line.ftText == text
+        and line.ftWidth == w then
+        if line.ftColor ~= color or line.ftScheme ~= OT.schemeGen then
+            line.ftColor, line.ftScheme = color, OT.schemeGen
+            SetColor(line.text, color)
+        end
+        return line.ftHeight
+    end
     if line.ftWrap ~= wrap then
         line.ftWrap = wrap
         line.text:SetWordWrap(wrap)
@@ -1205,6 +1327,7 @@ function Build.LineLook(line, text, kind, cfg, color, w, wrap)
         line:SetWidth(w)
         line.text:SetWidth(w)
     end
+    line.ftGen = fontGen
     local textHeight = wrap and math.ceil(line.text:GetHeight()) or math_floor(line.text:GetStringHeight() + 0.5)
     local h = math_max(FontHeight(cfg, 12), textHeight)
     local heightChanged = line.ftHeight ~= h
@@ -1216,6 +1339,15 @@ function Build.LineLook(line, text, kind, cfg, color, w, wrap)
     return h
 end
 
+-- A line's one point, written only when it moved (Q6)
+function Build.PlaceLine(line, content, x, y)
+    local point, rel, relPoint, px, py = line:GetPoint(1)
+    if line:GetNumPoints() == 1 and point == "TOPLEFT" and rel == content and relPoint == "TOPLEFT"
+        and px == x and py == y then return end
+    line:ClearAllPoints()
+    line:SetPoint("TOPLEFT", content, "TOPLEFT", x, y)
+end
+
 -- SECURE CLICK INTO BLIZZARD'S TRACKER. Opening the map or a quest's details from addon code
 -- builds the map's quest pins under FlareUI's taint, and pins made that way stay tainted: in a fight
 -- the game then blocks them (SetPassThroughButtons) even when the map is opened by its key. Even
@@ -1225,8 +1357,7 @@ end
 -- Only a plain left click goes there; every other click reaches the line's own handler (PostClick).
 -- Out of fights only (attributes can't change in one; the button hides as a fight starts, and the
 -- line's click then refuses to open panels). Placed by screen position, never anchored to
--- the line: a line anchored to a secure button could not move in a fight. The idea is EllesmereUI's
--- tracker's (ideas only).
+-- the line: a line anchored to a secure button could not move in a fight.
 C.QUEST_MODULES = { "QuestObjectiveTracker", "CampaignQuestObjectiveTracker" }
 function OT.BlizzardQuestHeader(questID)
     for _, name in ipairs(C.QUEST_MODULES) do
@@ -1241,15 +1372,15 @@ function OT.HideSecureClick()
     local o = OT.secureClick
     if o and o:IsShown() and not InCombatLockdown() then o:Hide() end
 end
--- QUESTS BLIZZARD'S TRACKER HAS NO HEADER FOR (GitHub #141): it builds only the quests that fit
+-- QUESTS BLIZZARD'S TRACKER HAS NO HEADER FOR: it builds only the quests that fit
 -- its height. For those the overlay runs a macro instead: Blizzard's own quest log button opens the
 -- map (untainted, as a click on it), then a secure button clicks that quest's title in the log, which
 -- Blizzard's code opens (QuestMapLogTitleButton_OnClick). The picker aims at its target in its
 -- PreClick, out of a fight: the details' Back button when another quest's details are open (the
 -- macro clicks it four times: back, the quest's folded heading, the list again, the quest), else the
 -- quest's title. With the map on a zone Blizzard folds every heading that isn't on it, often all of them,
--- so the title isn't there until its heading is clicked (AstroFox: from a zone map only the log
--- opened). The heading's click alone is not enough: Blizzard draws the list again on
+-- so the title isn't there until its heading is clicked (from a zone map only the log opened).
+-- The heading's click alone is not enough: Blizzard draws the list again on
 -- QUEST_LOG_UPDATE, which comes a frame later (UniqueEvent), after the whole macro. The details' Back
 -- button draws it at once (QuestMapFrame_CloseQuestDetails), with no details open too. If the log's search
 -- hides the quest, the map and log still open. Idea from the tracker research.
@@ -1304,12 +1435,16 @@ function OT.QuestPicker()
     OT.questPicker = picker
     return picker
 end
--- (#141: in the Gamepad UI a mouse click goes here too; the controller's own press keeps
+-- (in the Gamepad UI a mouse click goes here too; the controller's own press keeps
 -- OT.PickForQuestLog)
 function OT.ShowSecureClick(line)
     if InCombatLockdown() or state.editMode then return end
     local questID = line.questID
     if not questID or line.popupQuestID or line.zone or line.recipeID then OT.HideSecureClick() return end
+    -- A quest log addon that opens quests itself (Kerzo's) takes the line's own click
+    -- (OpenQuest > OT.OtherQuestLog): the overlay's macro opens Blizzard's log by clicking its titles,
+    -- which such an addon never hears about. Not in the Gamepad UI, whose clicks need the overlay.
+    if not ns.IsGamepadUI() and OT.OtherQuestLog() then OT.HideSecureClick() return end
     local headerButton = OT.BlizzardQuestHeader(questID)
     if not headerButton then
         -- (a finished auto-complete quest completes from the line's own click)
@@ -2047,6 +2182,10 @@ function OT:UpdateItemButtons()
     local used = 0
     local apiRows = OT.API.rows
     wipe(apiRows)
+    -- where each button's title sat: a render in a fight keeps them there (Render)
+    state.itemTops = state.itemTops or {}
+    local itemTops = state.itemTops
+    wipe(itemTops)
     if showing then
         local right = self:Side()
         local viewTop, viewBottom = scroll:GetTop(), scroll:GetBottom()
@@ -2082,6 +2221,7 @@ function OT:UpdateItemButtons()
                     b.icon:SetTexture(texture)
                 end
                 b.logIndex, b.questID = line.logIndex, not line.sampleItem and line.questID or nil
+                if b.questID then itemTops[b.questID] = top end
                 b.count:SetText((charges and charges > 1) and tostring(charges) or "")
                 b:ClearAllPoints()
                 if right then
@@ -2104,7 +2244,7 @@ function OT:UpdateItemButtons()
 end
 
 --------------------------------------------------
--- 8b. PUBLIC API (FlareUI_QuestTrackerAPI; simonrath's Next, #198): other addons can put a button beside
+-- 8b. PUBLIC API (FlareUI_QuestTrackerAPI): other addons can put a button beside
 -- a quest's row, as the quest item buttons stand. After each placing of the item buttons (out of a fight,
 -- as theirs are protected too), each callback gets the rows in view; an empty list when the tracker hides.
 -- A row: questID; point, x, y (the button's corner, on UIParent's BOTTOMLEFT, in UIParent's scale);
@@ -2416,6 +2556,14 @@ function OT:Render()
 
     -- header
     ReadLog()   -- the one walk of the quest log this render reads
+    state.logKey = OT.LogKey()
+    OT.CompleteSound(db)
+    -- Visibility Never and already hidden: nothing to draw (Q8). The log is read and the sound
+    -- still plays; SetNever(false) and Edit Mode draw it again
+    if state.never and not state.editMode and not state.preview and not holder:IsShown()
+        and not (miniButton and miniButton:IsShown()) then
+        return
+    end
     local count, max = QuestCount()
     Build.LayoutHeader(header, db, count, max, minimized)
 
@@ -2443,7 +2591,6 @@ function OT:Render()
             line.ftDim = dimLines
             line.text:SetAlpha(dimLines and C.UNTRACKED_ALPHA or 1)
         end
-        line:ClearAllPoints()
         line.ftY = y
         -- the mouse area reaches the band's edges and the gap to the next line
         line.ftX = C.PAD + (indent or 0)
@@ -2451,7 +2598,7 @@ function OT:Render()
             line.ftInset = line.ftX
             line:SetHitRectInsets(-(C.PAD + (indent or 0) - 4), -(C.PAD - 4), -1, -(C.LINE_GAP - 1))
         end
-        line:SetPoint("TOPLEFT", content, "TOPLEFT", line.ftX, y)
+        Build.PlaceLine(line, content, line.ftX, y)
         line.questID, line.zone, line.recipeID, line.recipeName, line.logIndex = nil, nil, nil, nil, nil
         line.group, line.sampleItem = nil, nil
         line.popupQuestID, line.popupType, line.timerBar = nil, nil, nil
@@ -2789,7 +2936,7 @@ function OT:Render()
             -- nothing to list: say why, or the bare header looks minimized and its button does nothing
             if empty then
                 local hint = (state.logTracked > 0 and db.zoneOnly)
-                    and L["No tracked quests in this zone. Click Zone to show them all."]
+                    and L["No tracked quests in this zone. Click the filter button to show them all."]
                     or L["No quests tracked. Shift-click a quest in your quest log to track it."]
                 AddLine(hint, "objective", C.DIM)
             end
@@ -2855,10 +3002,22 @@ function OT:Render()
     -- on a bottom corner the lines sit at the bottom of the room they have
     local drop = (self:ListBottom() and listHeight > contentHeight) and (listHeight - contentHeight) or 0
     if drop > 0 then content:SetHeight(listHeight) end
+    -- In a fight the quest item buttons cannot move: when a change above them (an objective added or
+    -- done) moved their quests, the whole list shifts so the first such title stays beside its button.
+    -- The fight's end renders again (FreezeForCombat > PLAYER_REGEN_ENABLED) and puts it back.
+    if InCombatLockdown() and (state.itemsShown or 0) > 0 and state.itemTops then
+        local contentTop = content:GetTop()
+        for _, line in ipairs(contentTop and titleLines or {}) do
+            local want = line.questID and state.itemTops[line.questID]
+            if want then
+                drop = contentTop + line.ftY - want
+                break
+            end
+        end
+    end
     for i = 1, n do
         local line = lines[i]
-        line:ClearAllPoints()
-        line:SetPoint("TOPLEFT", content, "TOPLEFT", line.ftX, line.ftY - drop)
+        Build.PlaceLine(line, content, line.ftX, line.ftY - drop)
     end
     self:AnimateLayout(n, drop)
     scroll:SetHeight(math_max(1, listHeight))
@@ -2892,6 +3051,14 @@ function OT:Render()
         miniButton:SetShown(lone and not hide)
     end
     self:UpdateItemButtons()
+    -- the secure click went away at the start; the quest now under a still mouse gets it back (else a
+    -- left click there took the line's own path until the mouse left and came back)
+    if holder:IsShown() and not InCombatLockdown() and not state.editMode then
+        for i = 1, n do
+            local line = lines[i]
+            if line:IsShown() and line.questID and line:IsMouseOver() then OT.ShowSecureClick(line) break end
+        end
+    end
 end
 
 -- Quests accepted slide in, the ones below make room, and finished objectives get their sheen
@@ -3062,19 +3229,43 @@ function Build.PlaceScrollBar(thumb, list, window, contentHeight, listHeight, of
 end
 
 
+-- whether the zone or subzone names changed since the last look (Q9)
+function OT.ZoneMoved()
+    -- (the names Current Zone reads, and the player's map: quests "on the map" follow it)
+    local map = C_Map and C_Map.GetBestMapForUnit and C_Map.GetBestMapForUnit("player")
+    local key = table.concat({ GetRealZoneText and GetRealZoneText() or "", GetZoneText and GetZoneText() or "",
+        GetSubZoneText and GetSubZoneText() or "", tostring(map) }, "\31")
+    if key == state.zoneKey then return false end
+    state.zoneKey = key
+    return true
+end
+
 -- Quest log events come in bursts: one redraw for each burst
-function OT:RequestRender()
-    if state.pending or not holder then return end
+-- (logOnly: QUEST_LOG_UPDATE alone; see OT.LogKey)
+function OT:RequestRender(logOnly)
+    if not holder then return end
+    if state.pending then
+        if not logOnly then state.logOnly = false end
+        return
+    end
     state.pending = true
+    state.logOnly = logOnly and true or false
     local function Later()
         -- a quest still sliding off keeps its place until it has gone
         local left = state.holdUntil and state.holdUntil - GetTime()
         state.holdUntil = nil
         if left and left > 0 then
             C_Timer.After(left, Later)
-        else
-            OT:Render()
+            return
         end
+        if state.logOnly and state.logKey and state.pending then
+            ReadLog()
+            if OT.LogKey() == state.logKey then
+                state.pending = false
+                return
+            end
+        end
+        OT:Render()
     end
     C_Timer.After(0.1, Later)
 end
@@ -3091,6 +3282,8 @@ end
 
 -- Distance changes while moving: redraw only when the order would change
 local function OnSortTick()
+    -- (not in a fight: the order is frozen there anyway, Q13)
+    if InCombatLockdown() then return end
     local db = GetDb()
     if not (OT.SortsByDistance(db) and holder and holder:IsVisible() and scroll:IsShown()) then return end
     -- the order can only move once a watched quest is nearer or farther than the last sort saw it
@@ -3254,9 +3447,35 @@ end
 --------------------------------------------------
 local PARKED_SCALE = 0.001
 
+-- The Gamepad UI: no property of Blizzard's tracker is written there. One set from addon code taints
+-- its controller focus, and closing it later is refused (SetPreferredGamepadInteractTarget forbidden).
+-- A looping alpha animation of FlareUI's own, aimed at the
+-- tracker, draws it at 0 and leaves its own alpha and scale alone. This tracker's box lies above it, so the
+-- unseen one under it gets no click there.
+function OT.FadeBlizzardTracker(tracker)
+    local group = OT.trackerFade
+    if not group then
+        OT.trackerFadeOwner = OT.trackerFadeOwner or CreateFrame("Frame")
+        group = OT.trackerFadeOwner:CreateAnimationGroup()
+        local anim = group:CreateAnimation("Alpha")
+        anim:SetTarget(tracker)
+        anim:SetFromAlpha(0)
+        anim:SetToAlpha(0)
+        anim:SetDuration(3600)
+        group:SetLooping("REPEAT")
+        OT.trackerFade = group
+    end
+    if not group:IsPlaying() then group:Play() end
+    if holder and holder:GetFrameLevel() <= tracker:GetFrameLevel() then holder:SetFrameLevel(tracker:GetFrameLevel() + 10) end
+end
+
 local function ParkBlizzardTracker()
     local tracker = _G.ObjectiveTrackerFrame
     if not tracker or InCombatLockdown() then return end
+    if ns.IsGamepadUI() then
+        OT.FadeBlizzardTracker(tracker)
+        return
+    end
     -- the widget's own SetScale: Edit Mode's override re-lays the frame
     local setScale = tracker.SetScaleBase or tracker.SetScale
     if math.abs(tracker:GetScale() - PARKED_SCALE) > 0.0001 then setScale(tracker, PARKED_SCALE) end
@@ -3477,7 +3696,7 @@ end
 
 Build.GLYPHS = { funnel = "QTFilter", exclaim = "QTExclaim", question = "QTQuestion", sort = "QTSort" }
 
--- THE HEADER ICONS' COLOURS (PR #159 by GregDuhamel; they follow the Colour Scheme).
+-- THE HEADER ICONS' COLOURS (they follow the Colour Scheme).
 -- FlareUI: the box's bronze at rest, a switch that is on in the header's light bronze, the fold arrows
 -- tinted to it. Blizzard: Blizzard's header gold, dimmer at rest, and its own gold fold arrows.
 C.ICON_DIM = 0.75   -- Blizzard's gold at rest, against a switch that is on
@@ -3547,15 +3766,13 @@ function Build.IconButton(parent, size)
     return b
 end
 
--- Auto Quest Buttons: with the switch on and Quality of Life running; not in the Gamepad UI, where
--- the auto quests stand aside. Left of the sort button, "!" then "?"
+-- Auto Quest Buttons: with the switch on; not in the Gamepad UI, where the auto quests stand aside. Left of the sort button, "!" then "?"
 function OT.TweaksDb() return ns.db and ns.db.profile and ns.db.profile.tweaks end
 
 function Build.LayoutAutoButtons(head, db)
     local accept, turnIn = head.autoAccept, head.autoTurnIn
     if not (accept and turnIn) then return end
-    local tweaksModule = ns.modules and ns.modules["Tweaks"]
-    local can = tweaksModule and tweaksModule.initialized and not ns.IsGamepadUI() or false
+    local can = not ns.IsGamepadUI()
     -- each its own switch; a setup from before the split keeps its shared autoButtons
     local function On(key)
         local v = db[key]
@@ -3610,8 +3827,7 @@ function Build.Header(window)
     head:SetHeight(C.HEADER - 3)
     head.title = head:CreateFontString(nil, "OVERLAY")
     head.minimize = Build.IconButton(head, C.BOX)
-    -- All / Zone (a funnel, gold while only this zone shows) and the sort (three bars), as Kaliel's
-    -- Tracker has them (the idea only: its art is its own)
+    -- All / Zone (a funnel, gold while only this zone shows) and the sort (three bars)
     local zone = Build.IconButton(head, C.BOX)
     zone.glyph = Build.GLYPHS.funnel
     zone:Layout()
@@ -3620,7 +3836,7 @@ function Build.Header(window)
     sort.glyph = Build.GLYPHS.sort
     sort:Layout()
     head.sort = sort
-    -- Auto Quest Buttons: "!" Auto Accept, "?" Auto Turn-In (Quality of Life's switches), gold while on
+    -- Auto Quest Buttons: "!" Auto Accept, "?" Auto Turn-In (Behaviour > Quests), gold while on
     for _, def in ipairs({ { "autoAccept", "exclaim", "autoAcceptQuests" }, { "autoTurnIn", "question", "autoTurnInQuests" } }) do
         local b = Build.IconButton(head, C.BOX)
         b.glyph, b.key = Build.GLYPHS[def[2]], def[3]
@@ -3712,12 +3928,12 @@ local function CreateFrames()
         GameTooltip:Hide()
     end)
 
-    -- Auto Quest Buttons: a click switches Quality of Life's setting
+    -- Auto Quest Buttons: a click switches the setting
     for _, b in ipairs({ header.autoAccept, header.autoTurnIn }) do
         b:SetScript("OnClick", function(self)
             local tweaks = OT.TweaksDb()
             if not tweaks then return end
-            tweaks[self.key] = not tweaks[self.key]
+            tweaks[self.key], tweaks.questsMoved = not tweaks[self.key], true   -- (picked here: Tweaks:ShouldLoad keeps it)
             PlaySound(tweaks[self.key] and SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_ON or SOUNDKIT.IG_MAINMENU_OPTION_CHECKBOX_OFF)
             self.active = tweaks[self.key] or nil
             self:Paint(true)
@@ -3829,6 +4045,7 @@ end
 function OT:Init()
     if self.initialized then return end
     self.initialized = true
+    state.enteredAt = GetTime()   -- (Quest Complete Sound: no sound while the first log reads come in)
     local db = GetDb()
     -- Quest Icon and Focus Button both focus a quest: one of them, the icon if both were saved
     if db and db.questIcons and db.focusButtons then db.focusButtons = false end
@@ -3840,8 +4057,8 @@ function OT:Init()
 
     CreateFrames()
     ApplyPosition()
-    LEM:AddFrame(holder, OnFrameMoved, C.DEFAULT_POSITION, "FlareUI Quest Tracker")
-    LEM:AddFrameSettings(holder, BuildSettings())
+    LEM:AddFrame(holder, OnFrameMoved, C.DEFAULT_POSITION, "FlareUI " .. L["Quest Tracker"])
+    LEM:AddFrameSettings(holder, function() return BuildSettings() end)
     LEM:RegisterCallback("layout", function(layoutName) ApplyPosition(layoutName); OT:RequestRender() end)
     LEM:RegisterCallback("enter", function() state.editMode = true; OT:Render() end)
     LEM:RegisterCallback("exit", function() state.editMode = false; OT:Render() end)
@@ -3859,6 +4076,7 @@ function OT:Init()
     OT.KeepFocusChanged()   -- Keep Quest Focus: note the focus we start with
     events:SetScript("OnEvent", function(_, event, arg1)
         if event == "PLAYER_ENTERING_WORLD" then
+            state.enteredAt = GetTime()   -- (Quest Complete Sound: the log may still be filling in)
             ParkBlizzardTracker()
             OT:CheckContext()
             -- once more a moment later: the first layout can come before the fonts are ready
@@ -3899,14 +4117,21 @@ function OT:Init()
             return
         elseif event == "PLAYER_MONEY" and not state.watchMoney then
             return
+        elseif (event == "ZONE_CHANGED" or event == "ZONE_CHANGED_INDOORS") and not OT.ZoneMoved() then
+            -- a subzone event with the same zone and subzone names (they come often while moving): no redraw (Q9)
+            return
         elseif event == "ZONE_CHANGED_NEW_AREA" then
+            OT.ZoneMoved()
             OT:CheckContext()
         elseif event == "QUEST_REMOVED" and arg1 then
             Char().collapsedQuests[arg1] = nil
             Char().pinned[arg1] = nil
             state.seen[arg1] = nil
+            state.onMap[arg1] = nil
             state.voicePlayed[arg1] = nil
+            state.complete[arg1], state.sounded[arg1], state.acceptedAt[arg1] = nil, nil, nil
         elseif event == "QUEST_ACCEPTED" then
+            if arg1 then state.acceptedAt[arg1] = GetTime() end
             OT:QuestAccepted(arg1)
             OT.KeepFocusAccepted(arg1)
         elseif event == "SUPER_TRACKING_CHANGED" then
@@ -3914,7 +4139,7 @@ function OT:Init()
         elseif event == "QUEST_TURNED_IN" then
             OT:QuestTurnedIn(arg1)
         end
-        OT:RequestRender()
+        OT:RequestRender(event == "QUEST_LOG_UPDATE")
     end)
     C_Timer.NewTicker(C.SORT_TICK, OnSortTick)
 

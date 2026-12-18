@@ -40,7 +40,7 @@ assert(not player.Border:IsShown() and player.RingFrame.hasArt)
 assert(player.Name:GetPoint() == "LEFT" and player.btStyle == "plate")
 assert(player.HealthTextMid:GetText():find("24000", 1, true), "Forever preview puts the maximum in the central health text")
 assert(#player.PlateFrame.pieces == 28 and not player.PlateFrame.Strip:IsShown())
--- (11-25) the rims are in front of the bars and behind the texts, over each slot's wood
+-- the rims are in front of the bars and behind the texts, over each slot's wood
 do
     local plate, level = player.PlateFrame, player:GetFrameLevel()
     assert(plate.Front:GetFrameLevel() == level + 4 and player.Health:GetFrameLevel() < level + 4
@@ -64,7 +64,7 @@ do
     end
     assert(plate.backs[1]:IsShown() and not plate.backs[4]:IsShown(), "no second power slot")
 end
--- (11-25) your own name box has no glow, with Class Colours on too
+-- your own name box has no glow, with Class Colours on too
 do
     local on, sample, unit = ns.ClassColorsOn, player.fuiSample, player.fuiUnit
     ns.ClassColorsOn = function() return true end
@@ -72,13 +72,45 @@ do
     player.PlateFrame.Strip:Show()
     ns.UFRing.UpdatePlate(player)
     assert(not player.PlateFrame.Strip:IsShown())
-    -- (Av, 11-29) Class Colour Name Box: your class colour there, off a fight
+    -- Class Colour Name Box: your class colour there, off a fight
     db.units.player.nameBoxClass = true
     ns.UFRing.UpdatePlate(player)
     assert(player.PlateFrame.Strip:IsShown(), "Class Colour Name Box shows your class colour")
     db.units.player.nameBoxClass = nil
     ns.UFRing.UpdatePlate(player)
     assert(not player.PlateFrame.Strip:IsShown(), "off again: empty, as Blizzard's")
+    ns.ClassColorsOn, player.fuiSample, player.fuiUnit = on, sample, unit
+end
+-- a target's name box: class colour with Class Colours, or with Class Colour Name Box alone;
+-- with both off, the reaction colour (as before: the new switch is off by default)
+do
+    local on, sample, unit = ns.ClassColorsOn, player.fuiSample, player.fuiUnit
+    local exists, isPlayer, sel = env.UnitExists, env.UnitIsPlayer, env.UnitSelectionColor
+    local K = ns.UnitFrames.Kit
+    local health = K.GetHealthColor
+    env.UnitExists = function() return true end
+    env.UnitIsPlayer = function() return true end
+    env.UnitSelectionColor = function() return 1, 0, 0 end
+    K.GetHealthColor = function() return 0, 0, 1 end      -- the class colour
+    db.units.target = db.units.target or {}
+    player.fuiSample, player.fuiUnit = nil, "target"
+    local strip = player.PlateFrame.Strip
+    local seen, setColour = nil, strip.SetVertexColor
+    strip.SetVertexColor = function(self, r, g, b, ...) seen = r .. "," .. g .. "," .. b; if setColour then return setColour(self, r, g, b, ...) end end
+    local function colour() return seen end
+    local classOn = false
+    ns.ClassColorsOn = function() return classOn end
+    ns.UFRing.UpdatePlate(player)
+    assert(colour() == "1,0,0", "both off: reaction colour, as before")
+    classOn = true
+    ns.UFRing.UpdatePlate(player)
+    assert(colour() == "0,0,1", "Class Colours on: class colour, as before")
+    classOn, db.units.target.nameBoxClass = false, true
+    ns.UFRing.UpdatePlate(player)
+    assert(colour() == "0,0,1", "Class Colour Name Box alone: class colour")
+    db.units.target.nameBoxClass = nil
+    strip.SetVertexColor = setColour
+    env.UnitExists, env.UnitIsPlayer, env.UnitSelectionColor, K.GetHealthColor = exists, isPlayer, sel, health
     ns.ClassColorsOn, player.fuiSample, player.fuiUnit = on, sample, unit
 end
 assert(not db.units.player.plateScale and not db.units.player.classColor and not ns.UFSample)
@@ -104,7 +136,7 @@ assert(mid == faceHeight("addon", 60, "CENTER"), "mid health bar follows the bar
 db.units.pet.icons = nil
 pet.Happiness = nil
 
--- (11-25) The portrait, its dark disc, the tint and the bars' hole are centred on the painted ring, which is
+-- The portrait, its dark disc, the tint and the bars' hole are centred on the painted ring, which is
 -- not the ring box's middle: further out from the bars and lower, mirrored with the ring. The portrait's
 -- edge stays under the rim (the painted opening is 26.2 art pixels in radius, the rim ends at 32.3).
 for _, style in ipairs({ "flareui", "forever" }) do
@@ -163,7 +195,7 @@ Ring.SetStyle("flareui")
 assert(db.units.player.width == 303 and db.layouts.Main.pet.x == 23)
 Ring.SetStyle("forever")
 assert(Ring.GetPlateScale("player") == 110 and not db.units.target.enabled and db.resource.enabled)
--- (Malkkav 11-27) Edit Mode's box round the whole frame: the portrait (left, taller) and the level disc
+-- Edit Mode's box round the whole frame: the portrait (left, taller) and the level disc
 -- (below) inside it; back on the frame outside Edit Mode
 do
     local LEM = env.LibStub("FlareEditMode")
@@ -190,7 +222,7 @@ do
     LEM.frameSelections, LEM.IsInEditMode = frames, editing
 end
 
--- (11-28) Malkkav's setups: a style's own values over its preset; a new profile's Forever Style drops what only
+-- Malkkav's setups: a style's own values over its preset; a new profile's Forever Style drops what only
 -- FlareUI Style's setup sets, so it starts exactly as his Forever setup
 do
     local setup = Ring.STYLE_SETUP

@@ -12,6 +12,8 @@ local L = ns.L
 --------------------------------------------------
 ns.BossFrames = ns.BossFrames or {}
 local BF = ns.BossFrames
+BF.LAYOUT_SIZES = { width = true, height = true, castHeight = true }   -- per Edit Mode layout (vyf 12-17)
+BF.LAYOUT_SIZE_FIELDS = { "width", "height", "castHeight" }
 ns.modules["BossFrames"] = BF
 
 LibStub("AceEvent-3.0"):Embed(BF)
@@ -87,7 +89,7 @@ local view = setmetatable({}, { __index = function(_, key)
     if key == "icons" then
         ICONS.raidIcon.shown = db.raidIcon ~= false
         ICONS.classification.shown = db.classIcon ~= false
-        -- (11-30) High Level Skull: the switch saves under db.icons; the ring and level text read it here
+        -- High Level Skull: the switch saves under db.icons; the ring and level text read it here
         ICONS.highSkull = db.icons and db.icons.highSkull or nil
         return ICONS
     end
@@ -108,6 +110,7 @@ local ctx = {
     fontKey = "boss",    -- the boss frames' fonts (PartyFrames.lua PF.FontKey)
     -- the unit frames' Left / Middle / Right text slots (PartyFrames.lua PF.SlotOn)
     barText = true, TextDb = function() return GetDb() end, textUnit = "boss",
+    threatText = true,   -- Threat Text, as on the target frame (PartyFrames.lua PF.LayoutThreatText)
 }
 -- for the settings previews' sample tiles
 BF.PreviewCtx, BF.PreviewSamples = ctx, SAMPLES
@@ -313,10 +316,16 @@ local function BuildSettings()
         end
     end
     local function set(key)
-        return function(_, value)
+        return function(layoutName, value)
             local db = GetDb()
             if not db then return end
-            db[key] = value
+            -- Width, Height and Cast Bar Height per Edit Mode layout, as Blizzard keeps sizes (ProfileLayout.lua)
+            if BF.LAYOUT_SIZES[key] and ns.SetLayoutSize then
+                db.layouts = db.layouts or {}
+                ns.SetLayoutSize(db.layouts, layoutName or LEM:GetActiveLayoutName() or "Modern", "size:" .. key, db, key, value)
+            else
+                db[key] = value
+            end
             Refresh()
         end
     end
@@ -388,7 +397,13 @@ local function BuildSettings()
         ns.NameAbove.Setting({ db = GetDb, changed = Refresh, hidden = onPlate }),
         -- (no Show Name: Forever Style's name box always shows the name, as Blizzard's)
         { name = L["Show Level"], kind = LEM.SettingType.Checkbox, default = D.showLevel ~= false, get = get("showLevel"), set = set("showLevel") },
+        -- Threat Text (off), as on the target and focus frames
+        { name = L["Threat Text"], kind = LEM.SettingType.Checkbox, default = false,
+          desc = L["Your threat on this unit as a percent, in threat colours. Above the portrait ring, or after the health value in Modern Style."],
+          get = function() return get("threatPercent")() == true end, set = set("threatPercent") },
         K.ValuesOnHoverSetting(get("valuesOnHover"), set("valuesOnHover")),
+        -- not on Forever Style's plate (its name box)
+        K.TwoLineSetting(get("twoLineText"), set("twoLineText"), onPlate),
         -- Level Disc Scale (per frame): the ring styles' level disc, with Show Level on
         { name = L["Level Disc Scale"], kind = LEM.SettingType.Slider, default = 100, minValue = 50, maxValue = 100, valueStep = 5,
           formatter = function(value) return value end,   -- plain: "100%" clips the value box
@@ -484,6 +499,8 @@ local function BuildSettings()
           get = function() return ns.CastGlowOn(get("castGlow")()) end,
           set = function(layoutName, value) set("castGlow")(layoutName, value and true or false) end,
           hidden = noCast, desc = L["A bright edge at the front of the cast, as on Blizzard's cast bars."] },
+        ns.UnitFrames.KickReadySetting(function(key) return get(key)() end,
+            function(layoutName, key, value) set(key)(layoutName, value) end, noCast),
     })
 
     -- no Right of the Frame (the frames sit at the screen's right edge); clashing places grey out
@@ -494,7 +511,7 @@ local function BuildSettings()
         for _, p in ipairs(places) do if not p.value:find("^INSIDE") then kept[#kept + 1] = p end end
         places = kept
     end
-    local function Place(field, other)
+    local function Place(field)
         return function(_, rootDescription, data)
             for _, p in ipairs(places) do
                 rootDescription:CreateRadio(p.text,
@@ -505,17 +522,20 @@ local function BuildSettings()
         end
     end
     Section("Auras", ns.AuraOrder.With({
-        { name = L["Buffs"], kind = LEM.SettingType.Dropdown, default = D.buffs, values = places, generator = Place("buffs", "debuffs"),
-          get = get("buffs"), set = PF.StackSetter("buffs", GetDb, set("buffs")), desc = L["Every buff on the boss, such as enrages and shields."] },
-        { name = L["Debuffs"], kind = LEM.SettingType.Dropdown, default = D.debuffs, values = places, generator = Place("debuffs", "buffs"),
+        { name = L["Buffs"], kind = LEM.SettingType.Dropdown, default = D.buffs, values = places, generator = Place("buffs"),
+          get = get("buffs"), set = PF.StackSetter("buffs", GetDb, set("buffs")), desc = L["Buffs on the boss, like enrages and shields."] },
+        { name = L["Debuffs"], kind = LEM.SettingType.Dropdown, default = D.debuffs, values = places, generator = Place("debuffs"),
           get = get("debuffs"), set = PF.StackSetter("debuffs", GetDb, set("debuffs")), desc = L["Debuffs on the boss. With Only My Debuffs, just yours."] },
         K.HideBuffsSetting("OFF", function() return get("hideBuffs")() or "OFF" end, set("hideBuffs")),
+        K.HideDebuffsSetting("OFF", function() return get("hideDebuffs")() or "OFF" end, set("hideDebuffs")),
         { name = L["Buff Size"], kind = LEM.SettingType.Slider, default = D.auraSize, minValue = 8, maxValue = 48, valueStep = 1,
           get = function() return ns.AuraSize(GetDb(), false, D.auraSize) end, set = set("buffSize") },
         { name = L["Debuff Size"], kind = LEM.SettingType.Slider, default = D.auraSize, minValue = 8, maxValue = 48, valueStep = 1,
           get = function() return ns.AuraSize(GetDb(), true, D.auraSize) end, set = set("debuffSize") },
         PF.AmountSetting(get, set, false),
+        PF.PerRowSetting(function() return view end, function() return tiles[1] end, set, false),
         PF.AmountSetting(get, set, true),
+        PF.PerRowSetting(function() return view end, function() return tiles[1] end, set, true),
         { name = L["Only My Debuffs"], kind = LEM.SettingType.Checkbox, default = D.onlyMyDebuffs ~= false,
           get = function() return get("onlyMyDebuffs")() ~= false end, set = set("onlyMyDebuffs") },
     }, get, set))
@@ -596,41 +616,74 @@ local GLOBAL_EVENTS = {
     "PLAYER_ENTERING_WORLD", "PLAYER_REGEN_ENABLED",
 }
 
+-- Built a moment after login, not in its first frame: no boss shows that soon, and the five tiles, their aura
+-- rows and Edit Mode entry were the biggest single cost of FlareUI's login frame (~89 ms, 12-16). Secure frames,
+-- so not when a boss comes (often in a fight): BF.BUILD_DELAY seconds after Init, out of a fight.
+BF.BUILD_DELAY = 3
+BF.MAX_WAITS = 20
 function BF:Init()
-    if self.initialized or not (K and Tile) then return end
+    if self.initialized or self.buildQueued or not (K and Tile) then return end
+    self.buildQueued = true
+    C_Timer.After(BF.BUILD_DELAY, function() BF:Build() end)
+end
+function BF:Build()
+    if self.initialized then return end
+    -- (12-16) after the raid frames' own build (also RF.BUILD_DELAY after login): both in the same frames made
+    -- 30-46 ms ones. Not past BF.MAX_WAITS checks, so the raid frames never hold these back for long.
+    local RF = ns.RaidFrames
+    if not holder and RF and RF.buildQueued and not RF.initialized and (BF.waits or 0) < BF.MAX_WAITS then
+        BF.waits = (BF.waits or 0) + 1
+        C_Timer.After(0.5, function() BF:Build() end)
+        return
+    end
     if InCombatLockdown() then
         -- secure frames cannot be created in combat (a /reload mid-fight): wait for it to end
         self:RegisterEvent("PLAYER_REGEN_ENABLED", function()
             self:UnregisterEvent("PLAYER_REGEN_ENABLED")
-            self:Init()
+            self:Build()
         end)
+        return
+    end
+    if not holder then
+        -- Right of the Frame is not offered: saved auras there move to the left (off when taken)
+        local db = GetDb()
+        if db then
+            for _, field in ipairs({ "buffs", "debuffs" }) do
+                if db[field] == "RIGHT" then
+                    local other = field == "buffs" and "debuffs" or "buffs"
+                    db[field] = db[other] == "LEFT" and "OFF" or "LEFT"
+                end
+            end
+        end
+        holder = CreateFrame("Frame", "FlareUI_Boss", UIParent)
+        holder:SetFrameStrata("LOW")
+        holder:SetClampedToScreen(true)
+        holder:SetSize(200, 300)
+        holder.editModeName = "FlareUI " .. L["Boss Frames"]
+    end
+    -- One step a frame: a tile made, then laid out (its aura rows, ~10 buttons a row) the next frame. All five in one
+    -- frame were a 55 ms stutter after the loading screen; a tile a frame still 10-26 ms (12-16). The last pass below
+    -- lays them out again, their aura rows kept (ConfigureAuras' check).
+    local made, laid = #tiles, BF.laidTiles or 0
+    if laid < made then
+        local ok, err = pcall(Tile.Layout, tiles[laid + 1])
+        if not ok then geterrorhandler()(err) end
+        BF.laidTiles = laid + 1
+        C_Timer.After(0, function() BF:Build() end)
+        return
+    end
+    if made < MAX_BOSSES then
+        CreateTile(made + 1)
+        C_Timer.After(0, function() BF:Build() end)
         return
     end
     self.initialized = true
     -- its Fading (Visibility.lua): the holder exists now
     if ns.Visibility and ns.Visibility.Refresh then C_Timer.After(0, function() ns.Visibility:Refresh() end) end
-
-    -- Right of the Frame is not offered: saved auras there move to the left (off when taken)
-    local db = GetDb()
-    if db then
-        for _, field in ipairs({ "buffs", "debuffs" }) do
-            if db[field] == "RIGHT" then
-                local other = field == "buffs" and "debuffs" or "buffs"
-                db[field] = db[other] == "LEFT" and "OFF" or "LEFT"
-            end
-        end
-    end
-
-    holder = CreateFrame("Frame", "FlareUI_Boss", UIParent)
-    holder:SetFrameStrata("LOW")
-    holder:SetClampedToScreen(true)
-    holder:SetSize(200, 300)
-    holder.editModeName = "FlareUI Boss Frames"
-    for i = 1, MAX_BOSSES do CreateTile(i) end
     CreateStacker()
 
-    LEM:AddFrame(holder, OnFrameMoved, DEFAULT_POSITION, "FlareUI Boss Frames")
-    LEM:AddFrameSettings(holder, BuildSettings())
+    LEM:AddFrame(holder, OnFrameMoved, DEFAULT_POSITION, holder.editModeName)
+    LEM:AddFrameSettings(holder, function() return BuildSettings() end)
     HideBlizzardBoss()
 
     for _, event in ipairs(GLOBAL_EVENTS) do self:RegisterEvent(event, "OnGlobalEvent") end
@@ -652,15 +705,23 @@ function BF:Init()
         end
     end)
 
-    LEM:RegisterCallback("layout", function(layoutName)
+    function BF.OnLayout(layoutName)
         -- Forever Style's Scale, saved per layout (ProfileLayout.lua); Refresh waits for a fight's end
         local db = GetDb()
+        -- sizes first: on the plate its Scale sets the height after them
+        if db and db.layouts and ns.ApplyLayoutSizes and ns.ApplyLayoutSizes(db.layouts, layoutName, "size:", db, BF.LAYOUT_SIZE_FIELDS) then
+            Refresh()
+        end
         if db and db.layouts and ns.ApplyLayoutPlateScale and ns.UFRing and ns.UFRing.PlateOn()
             and ns.ApplyLayoutPlateScale(db.layouts, layoutName, "scale", db) then
             Refresh()
         end
         ApplyPosition(layoutName)
-    end)
+    end
+    LEM:RegisterCallback("layout", BF.OnLayout)
+    -- (built after login: the layout the game loaded then was missed, its Scale is read now)
+    local active = LEM.GetActiveLayoutName and LEM:GetActiveLayoutName()
+    if active then BF.OnLayout(active) end
     local function ShowPreview()
         -- the aura rows are built again for Edit Mode: the fight's purge split filters by
         -- RAID_PLAYER_DISPELLABLE, and Blizzard's sample list reads any "RAID" in a filter as raid auras
@@ -681,6 +742,6 @@ function BF:Init()
     LEM:RegisterCallback("exit", EndPreview)
     ns.OnEditFight(function() if IsEditing() then ShowPreview() else EndPreview() end end)
 
+    -- (one Refresh: built seconds after login, nothing is still settling as at login)
     Refresh()
-    C_Timer.After(0, Refresh)
 end

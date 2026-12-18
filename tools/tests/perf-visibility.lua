@@ -1,4 +1,4 @@
--- Visibility's condition reads per fader pass (#185: the whole module, driven through its fader and events).
+-- Visibility's condition reads per fader pass (: the whole module, driven through its fader and events).
 -- One pass reads a shared condition once for every member, a later pass reads it again, outside callers
 -- never get a pass's kept answer, and an event's dirty pass doesn't reuse the previous pass's answers.
 local H = dofile("tools/tests/perf-helpers.lua")
@@ -104,8 +104,13 @@ local function settle()
 end
 settle()
 
--- One check pass reads In a Group once, shared by all three bars, and they all fade.
-reads = 0
+-- (12-16 audit) bars 1-3 watch no pointer: the 20-a-second passes (kept running by bar 4's Mouseover) leave them be;
+-- their conditions are read at the full check, every SAFETY seconds, or on an event
+reads, fader.fullTimer = 0, 0
+tick(0.05)
+assert(reads == 0, "a pass between full checks: no read for groups the pointer can't change")
+-- One full check reads In a Group once, shared by all three bars, and they all fade.
+fader.fullTimer = fader.SAFETY
 tick(0.1)
 assert(reads == 1, "one condition read per pass, not one per member: " .. reads)
 for i = 1, 3 do assert(not shown(i)) end
@@ -124,10 +129,36 @@ send("GROUP_ROSTER_UPDATE")
 assert(reads == 3, "the event's pass reads the condition again, once: " .. reads)
 for i = 1, 3 do assert(shown(i), "every member sees the new answer") end
 
--- The next timed pass reads again (the kept answer lives for one pass only).
+-- The next full check reads again (the kept answer lives for one pass only).
+fader.fullTimer = fader.SAFETY
 tick(0.1)
 assert(reads == 4)
 settle()
 for i = 1, 3 do assert(bars[i]:GetAlpha() == 1) end
 
+-- (12-17, D2) FlareUI's own bar on Never is hidden by its state driver: Visibility names it, and each Refresh out of a
+-- fight lets the bars' drivers follow a changed choice
+do
+    db.elements.bar2 = { show = "never" }
+    assert(vis.OwnBarNever("bar2"), "bar 2 on Never")
+    assert(not vis.OwnBarNever("bar4"), "Mouseover: still shown (faded)")
+    assert(not vis.OwnBarNever("bar1"), "In a Group: shown")
+    profile.fcm = { bars = { bar2 = { enabled = true } } }
+    assert(not vis.OwnBarNever("bar2"), "a Fake CM bar follows its own rule")
+    profile.fcm = nil
+    profile.actionbars.enabled = false
+    assert(not vis.OwnBarNever("bar2"), "Action Bars off: nothing of ours to hide")
+    profile.actionbars.enabled = true
+    local updates = 0
+    ns.OwnBars = { UpdateVisibilityAll = function() updates = updates + 1 end }
+    vis:Refresh()
+    assert(updates >= 1, "Refresh: the own bars' drivers follow")
+    updates = 0
+    ui.combat = true
+    vis:Refresh()
+    assert(updates == 0, "not in a fight (secure drivers)")
+    ui.combat = false
+    ns.OwnBars = nil
+    db.elements.bar2 = { show = "ingroup" }
+end
 print("PASS: visibility shares true/false rule results per pass, preserves uncached callers and invalidates dirty passes")

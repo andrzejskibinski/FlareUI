@@ -9,9 +9,12 @@ local L = ns.L
 -- the state of the row under the mouse. The Info panel keeps only each row's text.
 --------------------------------------------------
 local function NP() return ns.Nameplates end
+-- the Live Preview is drawn again at once: a toggle dropdown redraws the page only when its menu
+-- closes, so ticking Swap Sides would leave the preview as it was
 local function Refresh()
     local np = NP()
     if np and np.Refresh then np:Refresh() end
+    if ns.NameplatesPinned and ns.NameplatesPinned.Draw then ns.NameplatesPinned.Draw() end
 end
 
 -- THE INFO PANEL'S LOWER PART (Panel.lua module.sidePanel)
@@ -22,9 +25,12 @@ end
 --     everything the type's settings draw, and Test in Game
 -- The hovered row adds its own state.
 local PIN = { hover = nil, scale = 1.5, kind = "enemyNpc" }
--- (players and NPCs split again; Minions are part of Minor)
-local KINDS = { { "enemyPlayer", L["Enemy Player"] }, { "enemyNpc", L["Enemy NPC"] }, { "friendlyPlayer", L["Friendly Player"] },
-                { "friendlyNpc", L["Friendly NPC"] }, { "minor", L["Minor"] } }
+-- friendly before enemy, players before NPCs, then the minions and Minor Enemy ("minion" is Enemy Minion's
+-- saved key, "minor" Minor Enemy's)
+local KINDS = { { "friendlyPlayer", L["Friendly Player"] }, { "enemyPlayer", L["Enemy Player"] }, { "friendlyNpc", L["Friendly NPC"] },
+                { "enemyNpc", L["Enemy NPC"] }, { "friendlyMinion", L["Friendly Minion"] }, { "minion", L["Enemy Minion"] },
+                { "minor", L["Minor Enemy"] } }
+local FRIENDLY_KINDS = { friendlyPlayer = true, friendlyNpc = true, friendlyMinion = true }
 local PRESETS = { { "full", L["Full"] }, { "compact", L["Simple"] }, { "tiny", L["Minimal"] }, { "name", L["Name Only"] },
                   { "custom", L["Custom"] } }
 local function Named(list, key) for _, e in ipairs(list) do if e[1] == key then return e[2] end end return key end
@@ -54,12 +60,12 @@ local HOVER = {
     -- (threat rows show a plate that isn't your target: your target's own border wins over Threat Glow)
     ["np.threat"] = { threat = true, target = false }, ["np.role"] = { threat = true, target = false },
     ["np.threatEffects"] = { threat = true, target = false },
-    ["np.castbar"] = { cast = true }, ["np.castHeight"] = { cast = true }, ["np.castIcon"] = { cast = true },
-    ["np.castTarget"] = { cast = true }, ["np.castImportant"] = { cast = true, important = true },
+    ["np.castbar"] = { cast = true }, ["np.castHeight"] = { cast = true }, ["np.castShow"] = { cast = true },
+    ["np.castImportant"] = { cast = true, important = true },
     ["np.kickReadyPick"] = { cast = true, kick = true }, ["np.execute"] = { execute = true },
     ["np.colorFocus"] = { focus = true }, ["np.questMarks"] = { quest = true }, ["np.comboPoints"] = { combo = true },
     ["np.castTargetedFlash"] = { cast = true, targeted = true },
-    ["np.targetAlpha"] = { target = true }, ["np.targetArrows"] = { target = true }, ["np.targetArrowSide"] = { target = true },
+    ["np.targetAlpha"] = { target = true }, ["np.targetArrows"] = { target = true },
     ["np.targetHighlight"] = { target = true },
 }
 
@@ -173,8 +179,8 @@ local function Build(host, np)
     host.reset:SetPoint("BOTTOM", host.editTitle, "BOTTOM", 0, -2)
     host.undo:SetPoint("RIGHT", host.reset, "LEFT", -6, 0)
     host.undo:SetPoint("BOTTOM", host.editTitle, "BOTTOM", 0, -2)
-    -- PLATE TYPES (Malkkav 11-29, as the Radials tab's list): one row per type, its preset on the right;
-    -- the picked one on the soft bronze box. The tabs' strip says which type they edit (NP.Strip).
+    -- PLATE TYPES (as the Radials tab's list): one row per type, its preset on the right;
+    -- the picked one on the soft bronze box. The tabs' strip says which type they edit (Strip below).
     host.unitGroup = { cells = {} }
     for i, e in ipairs(KINDS) do
         local b = CreateFrame("Button", nil, host.editBox)
@@ -238,7 +244,7 @@ DrawSide = function()
     local np = NP()
     if not (host and host:IsVisible() and np and np.CreateSample) then return end
     if not host.editBox then Build(host, np) end
-    -- Plate Types: the five rows under the title (Preset and Copy From are on the tabs' strip)
+    -- Plate Types: one row per type under the title (Preset and Copy From are on the tabs' strip)
     local y = PlaceTypes(host, -36)
     host.editBox:SetHeight(-y + SIDE_PAD)
     -- Undo Changes: from the setup this type had when the window opened
@@ -250,7 +256,7 @@ DrawSide = function()
     host.reset:SetEnabled((own and ((own.preset and own.preset ~= default) or own.custom)) and true or false)
     host.reset:SetWidth((host.reset:GetFontString():GetStringWidth() or 30) + 6)
     host.undo:SetWidth((host.undo:GetFontString():GetStringWidth() or 60) + 6)
-    host.test:SetText(np.testing and L["Stop Test"] or L["Test in Game"])
+    host.test:SetText(np.testing and L["Stop Testing"] or L["Test in Game"])
     host.test:SetWidth((host.test:GetFontString():GetStringWidth() or 60) + 6)
     -- the preview: everything this type's settings draw, plus the hovered row's state
     local states = {}
@@ -274,11 +280,17 @@ DrawSide = function()
 end
 ns.NameplatesPinned = { Draw = DrawSide }
 
--- THE TABS' STRIP (Malkkav 11-29, Ballsy: the type picker sat unseen at the bottom right): under the
--- tabs, the plate type the four type tabs change, in large text, with its Preset and Copy From; the
+-- THE TABS' STRIP: under the tabs, the plate type the four type tabs change, in large text, with its Preset and Copy From; the
 -- shared tabs say they change every type. While a friendly type is picked, its line is the red
--- instances warning (no addon can touch friendly plates in instances).
+-- instances note (no addon can touch friendly plates in instances).
 local Strip = {}
+Strip.PRESET_TIPS = {
+    { "full", L["the whole plate: bar, level, cast bar and auras"] },
+    { "compact", L["a slim bar without level, buffs, debuffs or crowd control"] },
+    { "tiny", L["Simple without the cast bar"] },
+    { "name", L["only the name"] },
+    { "custom", L["your own setup. Change any setting and the preset turns to Custom."] },
+}
 function Strip.Build(host, np)
     local name = host:CreateFontString(nil, "OVERLAY", "GameFontNormalLarge")
     name:SetPoint("TOPLEFT", host, "TOPLEFT", 10, -6)
@@ -308,6 +320,16 @@ function Strip.Build(host, np)
             end)
         end
     end)
+    -- what each preset gives, on hover (the strip has no row, so no info panel text)
+    host.presetDrop:HookScript("OnEnter", function(self)
+        ns.OwnGameTooltip(self, "ANCHOR_BOTTOM")
+        GameTooltip:SetText(L["Preset"])
+        for _, line in ipairs(Strip.PRESET_TIPS) do
+            GameTooltip:AddLine("|cffffd100" .. Named(PRESETS, line[1]) .. ":|r " .. line[2], 1, 1, 1, true)
+        end
+        GameTooltip:Show()
+    end)
+    host.presetDrop:HookScript("OnLeave", function() GameTooltip:Hide() end)
     -- Copy From: another type's whole setup onto this one (Undo Changes brings its own back); the box
     -- never holds a choice, it only does the copy
     host.copyDrop = Drop()
@@ -321,7 +343,7 @@ function Strip.Build(host, np)
             if k[1] ~= PIN.kind then root:CreateButton(k[2], function() CopyFrom(k[1]) end) end
         end
     end)
-    -- each with its name in front (Malkkav: the boxes alone didn't say what they do)
+    -- each with its name in front (the boxes alone don't say what they do)
     local function Tag(text, dd)
         local tag = host:CreateFontString(nil, "OVERLAY", "GameFontNormalSmall")
         tag:SetText(text)
@@ -364,13 +386,13 @@ function Strip.Show(host, _, tabKey)
     if not host.name then Strip.Build(host, np) end
     PIN.strip = host
     local shared = SHARED_TABS[tabKey] and true or false
-    local friendly = PIN.kind == "friendlyPlayer" or PIN.kind == "friendlyNpc"
+    local friendly = FRIENDLY_KINDS[PIN.kind] or false
     host.name:SetText(shared and L["All Nameplates"] or Named(KINDS, PIN.kind))
     if shared then
         host.line:SetText(L["These tabs change every plate type."])
         host.line:SetTextColor(0.72, 0.70, 0.66)
     elseif friendly then
-        host.line:SetText(L["RESTRICTED BY BLIZZARD IN INSTANCES"])
+        host.line:SetText(L["In dungeons and raids, the game keeps its own friendly plates."])
         host.line:SetTextColor(1, 0.25, 0.25)
     else
         host.line:SetText(L["You're editing this plate type."])
@@ -426,18 +448,25 @@ end
 local function TabLabel(name) return rawget(L, name .. " (tab)") end
 S:Module{ key = "np", group = "combat", order = 5,   -- (first in Combat)
     enabled = "nameplates.enabled",
-    -- (Targeting moved next to Visibility; it, Visibility and Fonts are shared by every type)
-    -- (#165 Nico-Mayer) two groups with a label each: the tabs that change only the unit
+    -- another nameplate addon in charge: FlareUI's plates stay off and the page says why (Compat.lua)
+    banner = function()
+        local other = ns.Nameplates and ns.Nameplates.OtherAddon and ns.Nameplates.OtherAddon()
+        if type(other) == "string" then return S:ModuleText("np", "banner"):format(other) end
+        if other then return S:ModuleText("np", "banner2") end
+    end,
+    -- (Targeting sits next to Visibility; it, Visibility and Fonts are shared by every type)
+    -- two groups with a label each: the tabs that change only the unit
     -- type picked in Plate Setup, then the ones every plate shares (Panel.lua UpdateHeader, groupLabel)
     -- (label: a language's own shorter word for the tab, where the full one doesn't fit the row: ruRU)
-    tabs = { { key = "style", groupLabel = L["This Unit Type"], label = TabLabel("Plate") }, { key = "extras", label = TabLabel("Extras") },
+    -- (the "extras" tab is Threat & Icons: the key stays)
+    tabs = { { key = "style", groupLabel = L["This Plate Type"], label = TabLabel("Plate") }, { key = "extras", label = TabLabel("Threat & Icons") },
              { key = "cast", label = TabLabel("Cast Bar") }, { key = "auras" },
              { key = "targeting", groupLabel = L["All Nameplates"], label = TabLabel("Targeting") }, { key = "visibility" }, { key = "fonts" } },
     -- the strip under the tabs names what the rows change: the picked type, or every type
     tabStrip = { height = 44, show = function(host, module, tab) Strip.Show(host, module, tab) end },
     sidePanel = {
         -- Plate Setup and Live Preview at the bottom; the text box gets the rest
-        height = 360,   -- (Plate Types' five rows and the Live Preview)
+        height = 360,   -- (Plate Types' rows and the Live Preview)
         show = function(host)
             PIN.host = host
             DrawSide()
@@ -445,7 +474,7 @@ S:Module{ key = "np", group = "combat", order = 5,   -- (first in Combat)
         end,
         hover = function(key) ns.NameplatesPinned.Hover(key) end,
         -- shown while no setting is under the mouse
-        idle = { L["How It Works"], L["* Pick the plate type to change in Plate Types: enemy or friendly players, enemy or friendly NPCs, or Minor (minor mobs, pets, totems and guardians).\n* The first four tabs change that type. Pick its Preset at their top; change any setting and it becomes Custom.\n* Live Preview shows everything the plate can show. Test in Game puts it on the plates around you."] },
+        idle = { L["How It Works"], L["* Pick the plate type to change in Plate Types: friendly or enemy players, NPCs and minions (pets, totems and guardians), or Minor Enemy (minor mobs).\n* The first four tabs change that plate type. Pick its Preset at their top; change any setting and it becomes Custom.\n* Live Preview shows everything the plate can show. Test in Game puts it on the plates around you."] },
     } }
 
 -- the default preset's value of a per-type setting (what Reset brings back)
@@ -454,9 +483,9 @@ local function TypeDefault(key)
     if not (np and np.PresetValue) then return nil end
     return np.PresetValue(np.C.DEFAULT_PRESET[PIN.kind] or "full", key, PIN.kind)
 end
--- NAME ONLY MODE greys nothing: Show Whole Plate and Show Target's Plate give a
+-- NAME ONLY MODE greys nothing: Show Whole Plate gives a
 -- Name Only plate its bar back, so every row stays something the player may want to set
--- (AstroFox) the Visibility tab is Blizzard's own nameplate settings, and In Combat keeps
+-- the Visibility tab is Blizzard's own nameplate settings, and In Combat keeps
 -- working with the module off: its rows stay usable then, so it can be switched back. Only these
 -- two act on FlareUI's plates alone.
 local FLAREUI_ONLY = { ["np.enemyTypes"] = true, ["np.clampTarget"] = true }
@@ -505,7 +534,7 @@ end
 Row{ key = "np.typeScale", kind = "range", path = "typeScale", choices = Steps(50, 150, 5, function(v) return v .. "%" end),
     tab = "style", section = "np.frameSection" }
 Row{ key = "np.width", kind = "range", path = "width", choices = Steps(50, 240, 10), tab = "style", section = "np.frameSection" }
--- (down to 5, vyf) a slim bar with no text in it; up to 50, big screens
+-- (down to 5) a slim bar with no text in it; up to 50, big screens
 Row{ key = "np.height", kind = "range", path = "height", choices = Steps(5, 50, 1), tab = "style", section = "np.frameSection" }
 Row{ key = "np.bgOpacity", kind = "range", path = "bgOpacity", choices = Steps(0, 100, 5, function(v) return v .. "%" end), tab = "style", section = "np.frameSection" }
 Row{ key = "np.texture", kind = "choice", path = "texture", choices = Textures, tab = "style", section = "np.frameSection" }
@@ -524,33 +553,39 @@ local function Borders()
     return list
 end
 Row{ key = "np.border", kind = "choice", path = "border", choices = Borders, tab = "style", section = "np.frameSection" }
--- Level: Off, a box or a disc on the left or right of the bar, or in front of the name. One choice
--- for two saved settings (level, levelSide), both per unit type
-local function LevelGet()
-    local np = NP()
-    local db = np and np.TypeDB(PIN.kind) or {}
-    local mode = db.level or "box"
-    if mode ~= "box" and mode ~= "disc" then return mode end
-    return mode .. (db.levelSide == "right" and "Right" or "Left")
+-- Level: Off · Box · Disc · Follow Name, then under a line its side, Left or Right (a radio
+-- pair every choice keeps, as Threat Text's). Two saved settings, both per unit type: level, levelSide.
+-- Follow Name on the Right puts the level after the name.
+local LEVEL_SPEC = { exclusive = { "off", "box", "disc", "name" }, tokens = {}, empty = "off",
+    keep = { left = true, right = true }, rivals = { left = "right", right = "left" } }
+local function LevelValue(mode, side)
+    if mode == "ring" then mode = "disc" end   -- (an old "ring" pick reads as Disc)
+    return (mode or "box") .. "," .. (side == "right" and "right" or "left")
 end
-local function LevelSet(v)
+local function LevelDB()
     local np = NP()
-    if not np then return end
-    local mode, side = v:match("^(%l+)(%u%l+)$")
-    if mode then
+    return np and np.TypeDB(PIN.kind) or {}
+end
+Row{ key = "np.level", kind = "dropdown", toggles = LEVEL_SPEC, tab = "style", section = "np.frameSection",
+    choices = { "off", "box", "disc", "name", { divider = true }, "left", "right" },
+    get = function() local db = LevelDB() return LevelValue(db.level, db.levelSide) end,
+    set = function(value)
+        local np = NP()
+        if not np then return end
+        local mode, kept = ns.Conditions.SplitKeep(value, LEVEL_SPEC)
+        local side
+        for _, token in ipairs(kept) do side = token end
         np.TypeSet(PIN.kind, "level", mode)
-        np.TypeSet(PIN.kind, "levelSide", side:lower())
-    else
-        np.TypeSet(PIN.kind, "level", v)
-    end
-end
-Row{ key = "np.level", kind = "choice", choices = { "off", "boxLeft", "boxRight", "discLeft", "discRight", "name" },
-    tab = "style", section = "np.frameSection", get = LevelGet, set = LevelSet,
-    resetValue = function()
-        local mode, side = TypeDefault("level") or "box", TypeDefault("levelSide")
-        if mode ~= "box" and mode ~= "disc" then return mode end
-        return mode .. (side == "right" and "Right" or "Left")
-    end }
+        if side then np.TypeSet(PIN.kind, "levelSide", side) end
+    end,
+    resetValue = function() return LevelValue(TypeDefault("level"), TypeDefault("levelSide")) end }
+-- Class Icon (players' types only; Off · Left · Right): a round class icon beside the bar, past the level
+-- when both sit on the same side
+Row{ key = "np.classIcon", kind = "choice", choices = { "off", "left", "right" }, tab = "style", section = "np.frameSection",
+    get = function() local v = LevelDB().classIcon return (v == "left" or v == "right") and v or "off" end,
+    set = function(v) local np = NP() if np then np.TypeSet(PIN.kind, "classIcon", v) end end,
+    resetValue = function() return TypeDefault("classIcon") or "off" end,
+    hidden = function() return not (PIN.kind == "enemyPlayer" or PIN.kind == "friendlyPlayer") end }
 -- LOOK: Bar Effects, Colour By (how the bar is coloured) and every colour the plates paint
 -- Bar Effects: the unit frames' three, ticked together (each its own saved switch)
 local EFFECTS = { { "animations", "smoothBars" }, { "glow", "edgeGlow" }, { "trail", "damageTrail" } }
@@ -646,7 +681,7 @@ Row{ key = "np.barText", kind = "dropdown", tab = "style", section = "np.health"
         local right = np and np.BlizzardHealthDefault and np.BlizzardHealthDefault() or {}
         return EncodeSlots({ left = { firstname = true }, middle = {}, right = right })
     end }
--- Name Colour (per type, Off): Off · Reaction · Class & Reaction · Same as Bar (Knödel 11-30). It replaced
+-- Name Colour (per type, Off): Off · Reaction · Class & Reaction · Same as Bar. It replaces
 -- Colour Names by Class: that switch on reads as Class & Reaction (NP.NameColorMode), and is cleared on a pick
 Row{ key = "np.nameColor", kind = "choice", choices = { "off", "reaction", "class", "bar" }, tab = "style", section = "np.health",
     get = function() local np = NP() return np and np.NameColorMode(np.TypeDB(PIN.kind)) or "off" end,
@@ -680,7 +715,7 @@ Row{ key = "np.nameOnlySize", kind = "range", path = "nameOnlySize", choices = S
     tab = "style", section = "np.nameOnlySection", disabled = NameOnlyOff }
 -- Show Name (per type): a Name Only plate's player names, First, Full or Last (saved
 -- false, true or "lastname")
--- (#164 Nico-Mayer) players only: NPCs have one name, so it would do nothing there
+-- players only: NPCs have one name, so it would do nothing there
 Row{ key = "np.nameOnlyFull", kind = "choice", tab = "style", section = "np.nameOnlySection", disabled = NameOnlyOff,
     choices = { "firstname", "lastname", "fullname" },
     get = function()
@@ -723,13 +758,14 @@ Row{ key = "np.underName", kind = "dropdown", tab = "style", section = "np.nameO
         if PlayerKind() then np.TypeSet(PIN.kind, "showGuild", on.guild and true or false) end
     end,
     resetValue = function() return TitlesDefault() and "title" or "none" end }
--- Show Level (off) beside Show Target's Plate
-Row{ key = "np.nameOnlyLevel", path = "nameOnlyLevel", tab = "style", section = "np.nameOnlySection", half = true, disabled = NameOnlyOff }
-Row{ key = "np.nameOnlyTarget", path = "nameOnlyTarget", tab = "style", section = "np.nameOnlySection", half = true, disabled = NameOnlyOff }
--- Show Whole Plate: when this type leaves Name Only Mode. Per type, in this section: When You Fight
+-- Show Level (off)
+Row{ key = "np.nameOnlyLevel", path = "nameOnlyLevel", tab = "style", section = "np.nameOnlySection", disabled = NameOnlyOff }
+-- Show Whole Plate: when this type leaves Name Only Mode. Per type, in this section: On Your Target
+-- (the type's own nameOnlyTarget switch, once Show Target's Plate), When You Fight
 -- (nameplates.combatPlates) and When It Fights (nameplates.fightingPlates), each saved as a list of types.
-local WHOLE_LISTS = { you = "nameplates.combatPlates", it = "nameplates.fightingPlates" }
-local WHOLE_SPEC = { exclusive = { "none" }, tokens = { "you", "it" }, empty = "none" }
+-- Outside Cities (nameplates.outsidePlates): while you are not resting (cities and inns count)
+local WHOLE_LISTS = { you = "nameplates.combatPlates", it = "nameplates.fightingPlates", out = "nameplates.outsidePlates" }
+local WHOLE_SPEC = { exclusive = { "none" }, tokens = { "target", "you", "it", "out" }, empty = "none" }
 local function InList(path, kind)
     for token in tostring(S:GetPath(path) or "none"):gmatch("[^,]+") do if token == kind then return true end end
     return false
@@ -743,19 +779,30 @@ local function SetInList(path, kind, on)
     S:SetPath(path, #out > 0 and table.concat(out, ",") or "none")
 end
 Row{ key = "np.wholePlate", kind = "dropdown", tab = "style", section = "np.nameOnlySection", disabled = NameOnlyOff,
-    toggles = WHOLE_SPEC, choices = { "none", { divider = true }, "you", "it" },
+    toggles = WHOLE_SPEC, choices = { "none", { divider = true }, "target", "you", "it", "out" },
     get = function()
         local on = {}
-        if InList(WHOLE_LISTS.you, PIN.kind) then on[#on + 1] = "you" end
-        if InList(WHOLE_LISTS.it, PIN.kind) then on[#on + 1] = "it" end
+        for _, token in ipairs(WHOLE_SPEC.tokens) do
+            if token == "target" then
+                if TV("nameOnlyTarget") then on[#on + 1] = token end
+            elseif InList(WHOLE_LISTS[token], PIN.kind) then on[#on + 1] = token end
+        end
         return #on > 0 and table.concat(on, ",") or "none"
     end,
     set = function(v)
-        local on = ns.Conditions.Set(v, WHOLE_SPEC)
-        SetInList(WHOLE_LISTS.you, PIN.kind, on.you)
-        SetInList(WHOLE_LISTS.it, PIN.kind, on.it)
+        local on, np = ns.Conditions.Set(v, WHOLE_SPEC), NP()
+        for _, token in ipairs(WHOLE_SPEC.tokens) do
+            if token == "target" then
+                -- (written only when it changes: the lists are shared, and a type write makes the preset Custom)
+                if np and (TV("nameOnlyTarget") and true or false) ~= (on.target or false) then
+                    np.TypeSet(PIN.kind, "nameOnlyTarget", on.target and true or false)
+                end
+            else
+                SetInList(WHOLE_LISTS[token], PIN.kind, on[token])
+            end
+        end
     end,
-    resetValue = function() return "none" end }
+    resetValue = function() return TypeDefault("nameOnlyTarget") and "target" or "none" end }
 
 -- TARGETING: size and opacity in three states (no target, your target, the others while you have
 -- one), out of range, and how your target stands out
@@ -769,12 +816,12 @@ local function Fades()
     return list
 end
 -- State picker: one state at a time (No Target, Targeted, Not Targeted), its Scale and Opacity below
--- (the same saved settings as the six sliders before; the pick itself isn't saved)
+-- (the pick itself isn't saved)
 PIN.plateState = PIN.plateState or "none"
 local STATE_KEYS = {
     none = { "noTargetScale", "noTargetAlpha" }, target = { "targetScale", "targetAlpha" },
     other = { "notTargetScale", "nonTargetAlpha" },
-    -- (konoderu 12-01) Action Target: the plate Blizzard's action targeting picked; its own two rows, Off first
+    -- Action Target: the plate Blizzard's action targeting picked; its own two rows, Off first
     soft = { "softTargetScale", "softTargetAlpha" },
 }
 local function StateRow(key, i, choices, soft)
@@ -802,12 +849,7 @@ end
 Row{ key = "np.rangeAlpha", kind = "range", path = "rangeAlpha", choices = Fades(), tab = "targeting", section = "np.fadeSection" }
 -- Out of Sight: the game's own fade for units behind walls (FlareUI sets it once picked; before that
 -- the slider shows the game's value)
-local function Sights()
-    local list = {}
-    for v = 0, 100, 5 do list[#list + 1] = { v / 100, v .. "%" } end
-    return list
-end
-Row{ key = "np.obscuredAlpha", kind = "range", choices = Sights(), tab = "targeting", section = "np.fadeSection",
+Row{ key = "np.obscuredAlpha", kind = "range", choices = Fades(), tab = "targeting", section = "np.fadeSection",
     get = function()
         local db = S:GetPath("nameplates") or {}
         if db.obscuredAlpha then return db.obscuredAlpha end
@@ -816,20 +858,40 @@ Row{ key = "np.obscuredAlpha", kind = "range", choices = Sights(), tab = "target
     end,
     set = function(v) S:SetPath("nameplates.obscuredAlpha", v) end,
     resetValue = function() return 0.4 end }
--- Target Highlight: Arrows (Blizzard's own art) and where, then the switches
+-- Arrow: Off or one of Blizzard's arrows, then under a line where they sit, Both Sides · Left · Right · Top
+-- (a radio set every arrow keeps, as Level's side). Two shared saved settings: targetArrows, targetArrowSide
+local ARROW_SIDES = { "both", "left", "right", "top" }
+local ARROW_SPEC = { exclusive = { "off" }, tokens = {}, empty = "off", keep = { both = true, left = true, right = true, top = true } }
+for _, a in ipairs(NP() and NP().C and NP().C.ARROW_ORDER or {}) do ARROW_SPEC.exclusive[#ARROW_SPEC.exclusive + 1] = a end
 local function ArrowChoices()
-    local list = { { "off", L["Off"] } }
+    -- (Off and the sides by position in the copy: the arrows between them are named by the module)
+    local names = S:Text("np.targetArrows", "choices") or {}
+    local list = { { "off", names[1] or L["Off"] } }
     local np = NP()
     for _, a in ipairs(np and np.C.ARROW_ORDER or {}) do
         local art = np.C.ARROWS[a]
         -- (each pictured pointing right, as it does on the plate's left side)
         list[#list + 1] = { a, art[3], icon = { art[1], -np.C.ARROW_ANGLE[art[2]] } }
     end
+    list[#list + 1] = { divider = true }
+    for i, side in ipairs(ARROW_SIDES) do list[#list + 1] = { side, names[i + 1] or side } end
     return list
 end
-Row{ key = "np.targetArrows", kind = "choice", path = "targetArrows", choices = ArrowChoices, tab = "targeting", section = "np.highlights" }
-Row{ key = "np.targetArrowSide", kind = "choice", path = "targetArrowSide", choices = { "both", "left", "right", "top" }, tab = "targeting", section = "np.highlights",
-    disabled = function() return TV("targetArrows") == "off" end }
+local function ArrowValue(art, side) return (art or "off") .. "," .. (side or "both") end
+Row{ key = "np.targetArrows", kind = "dropdown", toggles = ARROW_SPEC, choices = ArrowChoices, tab = "targeting", section = "np.highlights",
+    get = function() return ArrowValue(S:GetPath("nameplates.targetArrows"), S:GetPath("nameplates.targetArrowSide")) end,
+    set = function(value)
+        local art, kept = ns.Conditions.SplitKeep(value, ARROW_SPEC)
+        -- a click on a new side adds it to the old one: the new one wins; unticking the side keeps it
+        local was = S:GetPath("nameplates.targetArrowSide") or "both"
+        local side = was
+        for _, token in ipairs(kept) do if token ~= was then side = token end end
+        S:SetPath("nameplates.targetArrows", art)
+        S:SetPath("nameplates.targetArrowSide", side)
+    end,
+    resetValue = function()
+        return ArrowValue(S:DefaultPath("nameplates.targetArrows"), S:DefaultPath("nameplates.targetArrowSide"))
+    end }
 -- Target Highlight: the three switches (targetBorder, on unless false; targetBarColor; targetGlow) as
 -- toggles, the same control as Mouseover Highlight under it
 local TARGET_HL = { { "border", "targetBorder" }, { "bar", "targetBarColor" }, { "glow", "targetGlow" } }
@@ -868,11 +930,13 @@ Row{ key = "np.mouseoverHighlight", kind = "dropdown", tab = "targeting", sectio
     set = function(v) S:SetPath("nameplates.mouseoverHighlight", v) Refresh() end,
     resetValue = function() return "border,bar" end }
 
--- EXTRAS: what sits on top of the plate - icons, bar effects, threat and the special colours
--- Elite & Rare on the NPC types; Faction Icon in its place on Friendly and Enemy Player (konoderu 11-30)
+-- THREAT & ICONS (tab key "extras"): what sits on top of the plate - icons, threat and the special colours
+-- Elite & Rare on Friendly and Enemy NPC; Faction Icon in its place on Friendly and Enemy Player.
+-- minions and Minor are never elite or rare: no row there (Friendly Minions is left with no Icons section)
 local function OnPlayerType() return PIN.kind == "enemyPlayer" or PIN.kind == "friendlyPlayer" end
-Row{ key = "np.rarityIcon", path = "rarityIcon", tab = "extras", section = "np.marks", half = true, hidden = OnPlayerType }
--- (rokugin 12-01) Faction Icon: Off · All Players · Only Flagged for PvP; saved as before (true / false), "pvp" new
+local function NeverRare() return PIN.kind ~= "enemyNpc" and PIN.kind ~= "friendlyNpc" end
+Row{ key = "np.rarityIcon", path = "rarityIcon", tab = "extras", section = "np.marks", half = true, hidden = NeverRare }
+-- Faction Icon: Off · All Players · Only Flagged for PvP; saved as true / false, or "pvp"
 local function FactionChoice(v) return v == "pvp" and "pvp" or (v and "all") or "off" end
 Row{ key = "np.factionIcon", kind = "choice", choices = { "off", "all", "pvp" }, tab = "extras", section = "np.marks",
     get = function() return FactionChoice(TV("factionIcon")) end,
@@ -895,41 +959,75 @@ local function TypeSwitch(path, key)
 end
 do
     local get, set = TypeSwitch("nameplates.comboPoints", "combo")
+    -- friendly plates never carry combo points: both rows hidden on the friendly types
+    local function Friendly() return FRIENDLY_KINDS[PIN.kind] or false end
     Row{ key = "np.comboPoints", tab = "extras", section = "np.marks", half = true, apply = Refresh,
-        get = get, set = set, resetValue = function() return false end }
-    -- Combo Point Scale (per type, 100%: the size the plate's Width gives; JANGIREY 11-30). Malkkav 11-30: right
+        get = get, set = set, resetValue = function() return false end, hidden = Friendly }
+    -- Combo Point Scale (per type, 100%: the size the plate's Width gives): right
     -- after the Combo Points switch, and hidden (not greyed) while it is off. rank 3.5: after the switches (3),
     -- of which Combo Points is the last added, as sliders (2) would otherwise go first
     Row{ key = "np.comboScale", kind = "range", choices = Steps(50, 200, 10, function(v) return v .. "%" end),
-        tab = "extras", section = "np.marks", apply = Refresh, rank = 3.5, hidden = function() return not get() end,
+        tab = "extras", section = "np.marks", apply = Refresh, rank = 3.5, hidden = function() return Friendly() or not get() end,
         get = function() return TV("comboScale") or 100 end,
         set = function(v) local np = NP() if np then np.TypeSet(PIN.kind, "comboScale", v) end end,
         resetValue = function() return 100 end }
 end
 -- Quest Marks: Icon (the saved quest switch, shared with Blizzard's plates, and the type's questIcon)
 -- and Progress (questProgress; never set, it follows the icon: NP.QuestParts) as toggles, each on its
--- own. (#128) players never carry quest objectives: the row hides on the two player types
-local function PlayerType() return PIN.kind == "enemyPlayer" or PIN.kind == "friendlyPlayer" end
-local QUEST_SPEC = { exclusive = { "none" }, tokens = { "icon", "progress" }, empty = "none" }
+-- own. Players never carry quest objectives: the row hides on the two player types
+-- the icon is one of a radio pair: Exclamation Mark or Objective Icon (the type's questStyle: a
+-- sword to kill, a bag to loot); Progress under a line
+-- nor do pets, totems and guardians of players: hidden on both minion types too
+local function PlayerType() return PIN.kind == "enemyPlayer" or PIN.kind == "friendlyPlayer"
+    or PIN.kind == "minion" or PIN.kind == "friendlyMinion" end
+-- under a second line, their side: Left or Right, a radio pair kept by every choice (questSide; unpicked, the
+-- side the level leaves free: NP.QuestSide), as Threat Text's
+local QUEST_SPEC = { exclusive = { "none" }, tokens = { "mark", "objective", "progress" },
+    rivals = { mark = "objective", objective = "mark", left = "right", right = "left" }, empty = "none",
+    keep = { left = true, right = true } }
 do
     local iconGet, iconSet = TypeSwitch("nameplates.questMarks", "questIcon")
     Row{ key = "np.questMarks", kind = "dropdown", tab = "extras", section = "np.marks", apply = Refresh, hidden = PlayerType,
-        toggles = QUEST_SPEC, choices = { "none", { divider = true }, "icon", "progress" },
+        -- friendly NPCs are never kill or loot targets: no Objective Icon there (its sword and
+        -- bag are all it draws; a saved one reads and draws as the Exclamation Mark)
+        toggles = QUEST_SPEC, choices = function()
+            if PIN.kind == "friendlyNpc" then
+                -- (labels go by position in the copy: given here, as one is left out)
+                local names = S:Text("np.questMarks", "choices") or {}
+                return { { "none", names[1] }, { divider = true }, { "mark", names[2] }, { divider = true }, { "progress", names[4] },
+                         { divider = true }, { "left", names[5] }, { "right", names[6] } }
+            end
+            return { "none", { divider = true }, "mark", "objective", { divider = true }, "progress", { divider = true }, "left", "right" }
+        end,
         get = function()
             local list = {}
-            if iconGet() then list[#list + 1] = "icon" end
+            if iconGet() then list[#list + 1] = TV("questStyle") == "objective" and PIN.kind ~= "friendlyNpc" and "objective" or "mark" end
             local v = TV("questProgress")
             if v == nil then v = iconGet() end
             if v then list[#list + 1] = "progress" end
-            return #list > 0 and table.concat(list, ",") or "none"
-        end,
-        set = function(v)
-            local on = ns.Conditions.Set(v, QUEST_SPEC)
-            iconSet(on.icon and true or false)
             local np = NP()
+            local side = np and np.QuestSide and np.QuestSide(np.TypeDB(PIN.kind)) or "right"
+            return (#list > 0 and table.concat(list, ",") or "none") .. "," .. side
+        end,
+        set = function(value)
+            local v, kept = ns.Conditions.SplitKeep(value, QUEST_SPEC)
+            local on = ns.Conditions.Set(v, QUEST_SPEC)
+            local side
+            for _, token in ipairs(kept) do side = token end
+            local np0 = NP()
+            -- (the side the level leaves free is saved as no pick: it keeps following the level)
+            if np0 and np0.QuestSide and side then
+                np0.TypeSet(PIN.kind, "questSide", np0.QuestSide(np0.TypeDB(PIN.kind), nil, true) ~= side and side or nil)
+            end
+            iconSet((on.mark or on.objective) and true or false)
+            local np = NP()
+            if np and (on.mark or on.objective) then np.TypeSet(PIN.kind, "questStyle", on.objective and "objective" or "mark") end
             if np then np.TypeSet(PIN.kind, "questProgress", on.progress and true or false) end
         end,
-        resetValue = function() return "none" end }
+        resetValue = function()
+            local np = NP()
+            return "none," .. (np and np.QuestSide and np.QuestSide(np.TypeDB(PIN.kind), nil, true) or "right")
+        end }
 end
 Row{ key = "np.threat", kind = "choice", path = "threat", choices = { "off", "groups", "always" }, tab = "extras", section = "np.threatSection" }
 Row{ key = "np.role", kind = "choice", path = "role", choices = { "auto", "tank", "damage" }, tab = "extras", section = "np.threatSection",
@@ -939,8 +1037,8 @@ Row{ key = "np.role", kind = "choice", path = "role", choices = { "auto", "tank"
         Refresh()
     end }
 -- Threat Effects: Threat Glow, Aggro Flash and Threat Scale (each the type's own switch) as toggles
-local THREAT_FX = { { "glow", "threatGlow" }, { "flash", "aggroFlash" }, { "scale", "threatScale" }, { "safe", "threatSafe" } }
-local THREAT_FX_SPEC = { exclusive = { "none" }, tokens = { "glow", "flash", "scale", "safe" }, empty = "none" }
+local THREAT_FX = { { "glow", "threatGlow" }, { "flash", "aggroFlash" }, { "scale", "threatScale" }, { "safe", "threatSafe" }, { "keep", "threatKeepHeld" } }
+local THREAT_FX_SPEC = { exclusive = { "none" }, tokens = { "glow", "flash", "scale", "safe", "keep" }, empty = "none" }
 local function TypeToggles(list, spec, defaults)
     return function()
         local on = {}
@@ -959,47 +1057,61 @@ end
 do
     local get, set, reset = TypeToggles(THREAT_FX, THREAT_FX_SPEC)
     Row{ key = "np.threatEffects", kind = "dropdown", tab = "extras", section = "np.threatSection", toggles = THREAT_FX_SPEC,
-        choices = { "none", { divider = true }, "glow", "flash", "scale", "safe" }, get = get, set = set, resetValue = reset }
+        choices = { "none", { divider = true }, "glow", "flash", "scale", "safe", "keep" }, get = get, set = set, resetValue = reset }
 end
--- (a switch before; Always and Off keep its saved true and false)
-Row{ key = "np.threatPercent", kind = "choice", choices = { "off", "groups", "instances", "always" }, tab = "extras", section = "np.threatSection",
-    get = function()
-        local v = TV("threatPercent")
-        if v == true then return "always" end
-        return v or "off"
-    end,
-    set = function(v)
-        local np = NP()
-        if v == "always" then v = true elseif v == "off" then v = false end
-        if np then np.TypeSet(PIN.kind, "threatPercent", v) end
-    end,
-    resetValue = function() return "off" end }
--- Special Colours: each a switch (its colour is picked in Pick Your Colours)
-local function NoMobTypes()
-    return not (TV("colorBoss") or TV("colorElite") or TV("colorCaster") or TV("colorTrivial"))
+-- (Always and Off are saved as true and false)
+-- under a line, its side: Left or Right, a radio pair kept by every "when" choice (threatSide)
+local THREAT_SPEC = { exclusive = { "off", "groups", "groupsPet", "instances", "always" }, tokens = {}, empty = "off",
+    keep = { left = true, right = true }, rivals = { left = "right", right = "left" } }
+local function ThreatValue(when, side)
+    if when == true then when = "always" end
+    return (when or "off") .. "," .. (side == "left" and "left" or "right")
 end
-Row{ key = "np.execute", kind = "choice", path = "execute", choices = { "off", "auto", "20", "25", "30", "35" }, tab = "extras", section = "np.specialColors" }
--- Colour Mob Types: the four switches ticked in one dropdown (each its own saved switch), then where
-local MOB_TYPES = { { "boss", "colorBoss" }, { "elite", "colorElite" }, { "caster", "colorCaster" }, { "trivial", "colorTrivial" } }
-Row{ key = "np.mobTypes", kind = "dropdown", tab = "extras", section = "np.specialColors",
-    choices = { "none", { divider = true }, "boss", "elite", "caster", "trivial" },
-    toggles = { exclusive = { "none" }, tokens = { "boss", "elite", "caster", "trivial" }, empty = "none" },
-    get = function()
-        local list = {}
-        for _, m in ipairs(MOB_TYPES) do
-            if TV(m[2]) then list[#list + 1] = m[1] end
-        end
-        return #list > 0 and table.concat(list, ",") or "none"
-    end,
+Row{ key = "np.threatPercent", kind = "dropdown", toggles = THREAT_SPEC, tab = "extras", section = "np.threatSection",
+    choices = { "off", "groups", "groupsPet", "instances", "always", { divider = true }, "left", "right" },
+    get = function() return ThreatValue(TV("threatPercent"), TV("threatSide")) end,
     set = function(value)
-        local on = {}
-        for token in tostring(value or ""):gmatch("[^,]+") do on[token] = true end
         local np = NP()
-        for _, m in ipairs(MOB_TYPES) do if np then np.TypeSet(PIN.kind, m[2], on[m[1]] and true or false) end end
+        if not np then return end
+        local when, kept = ns.Conditions.SplitKeep(value, THREAT_SPEC)
+        local side
+        for _, token in ipairs(kept) do side = token end
+        if when == "always" then when = true elseif when == "off" then when = false end
+        np.TypeSet(PIN.kind, "threatPercent", when)
+        if side then np.TypeSet(PIN.kind, "threatSide", side) end
     end,
-    resetValue = function() return "none" end }
-Row{ key = "np.mobTypesWhere", kind = "choice", path = "mobTypesWhere", choices = { "instances", "everywhere" }, tab = "extras", section = "np.specialColors",
-    disabled = NoMobTypes }
+    resetValue = function() return ThreatValue(TypeDefault("threatPercent"), TypeDefault("threatSide")) end }
+-- Special Colours: each a switch (its colour is picked in Pick Your Colours)
+Row{ key = "np.execute", kind = "choice", path = "execute", choices = { "off", "auto", "20", "25", "30", "35" }, tab = "extras", section = "np.specialColors" }
+-- Colour Mob Types: the four switches ticked in one dropdown (each its own saved switch), then under a
+-- line Everywhere (the type's mobTypesWhere: "everywhere", else "instances"), a tick every pick keeps
+local MOB_TYPES = { { "boss", "colorBoss" }, { "elite", "colorElite" }, { "caster", "colorCaster" }, { "trivial", "colorTrivial" } }
+local MOB_SPEC = { exclusive = { "none" }, tokens = { "boss", "elite", "caster", "trivial" }, empty = "none", keep = { everywhere = true } }
+local function MobValue(read)
+    local list = {}
+    for _, m in ipairs(MOB_TYPES) do
+        if read(m[2]) then list[#list + 1] = m[1] end
+    end
+    if #list == 0 then list[1] = "none" end
+    if read("mobTypesWhere") == "everywhere" then list[#list + 1] = "everywhere" end
+    return table.concat(list, ",")
+end
+Row{ key = "np.mobTypes", kind = "dropdown", tab = "extras", section = "np.specialColors", toggles = MOB_SPEC,
+    choices = { "none", { divider = true }, "boss", "elite", "caster", "trivial", { divider = true }, "everywhere" },
+    get = function() return MobValue(TV) end,
+    set = function(value)
+        local np = NP()
+        if not np then return end
+        local rest, kept = ns.Conditions.SplitKeep(value, MOB_SPEC)
+        local on = ns.Conditions.Set(rest, MOB_SPEC)
+        -- (only what changed: each write makes the type's preset Custom)
+        for _, m in ipairs(MOB_TYPES) do
+            if (TV(m[2]) and true or false) ~= (on[m[1]] or false) then np.TypeSet(PIN.kind, m[2], on[m[1]] and true or false) end
+        end
+        local where = kept[1] == "everywhere" and "everywhere" or "instances"
+        if (TV("mobTypesWhere") == "everywhere" and "everywhere" or "instances") ~= where then np.TypeSet(PIN.kind, "mobTypesWhere", where) end
+    end,
+    resetValue = function() return MobValue(TypeDefault) end }
 -- Group Colours: Party (the old Group Colour's saved switch, groupColor) and Raid (raidColor, never set:
 -- follows it) as toggles. They colour names, so they count in Name Only Mode too
 local GROUP_SPEC = { exclusive = { "none" }, tokens = { "party", "raid" }, empty = "none" }
@@ -1037,15 +1149,40 @@ Row{ key = "np.castBorder", kind = "choice", tab = "cast", section = "np.castFra
     set = function(v) local np = NP() if np then np.TypeSet(PIN.kind, "castBorder", v) end end,
     resetValue = function() return "FlareUI Frames" end }
 Row{ key = "np.castHeight", kind = "range", path = "castHeight", choices = Steps(6, 40, 1), tab = "cast", section = "np.castFrame", disabled = NoCast }
-Row{ key = "np.castIcon", path = "castIcon", tab = "cast", section = "np.castFrame", half = true, disabled = NoCast }
-Row{ key = "np.castTimer", path = "castTimer", tab = "cast", section = "np.castFrame", half = true, disabled = NoCast }
--- Edge Glow (per type): on for new players only (Core.lua ns.CastGlowOn)
-Row{ key = "np.castGlow", tab = "cast", section = "np.castFrame", half = true, disabled = NoCast,
-    get = function() return ns.CastGlowOn(TV("castGlow")) end,
-    set = function(on) local np = NP() if np then np.TypeSet(PIN.kind, "castGlow", on and true or false) end end,
-    resetValue = function() return ns.CastGlowDefault() end }
--- (Show Cast Target after Edge Glow)
-Row{ key = "np.castTarget", path = "castTarget", tab = "cast", section = "np.castFrame", half = true, disabled = NoCast }
+-- Show: Icon, Spell Timer, Edge Glow and Cast Target ticked in one dropdown, as the Edit Mode cast bars'
+-- Show (each the type's own saved switch). Edge Glow is on for new players only (Core.lua ns.CastGlowOn)
+do
+    local SHOW = { { "icon", "castIcon" }, { "timer", "castTimer" }, { "glow", "castGlow" }, { "target", "castTarget" } }
+    local SHOW_SPEC = { exclusive = { "none" }, tokens = { "icon", "timer", "glow", "target" }, empty = "none" }
+    local function ShowValue(read)
+        local on = {}
+        for _, s in ipairs(SHOW) do
+            if read(s[2]) then on[#on + 1] = s[1] end
+        end
+        return #on > 0 and table.concat(on, ",") or "none"
+    end
+    local function Now(key)
+        if key == "castGlow" then return ns.CastGlowOn(TV("castGlow")) end
+        return TV(key) and true or false
+    end
+    Row{ key = "np.castShow", kind = "dropdown", tab = "cast", section = "np.castFrame", disabled = NoCast, toggles = SHOW_SPEC,
+        choices = { "none", { divider = true }, "icon", "timer", "glow", "target" },
+        get = function() return ShowValue(Now) end,
+        set = function(value)
+            local on, np = ns.Conditions.Set(value, SHOW_SPEC), NP()
+            if not np then return end
+            -- (only what changed: each write makes the type's preset Custom)
+            for _, s in ipairs(SHOW) do
+                if Now(s[2]) ~= (on[s[1]] or false) then np.TypeSet(PIN.kind, s[2], on[s[1]] and true or false) end
+            end
+        end,
+        resetValue = function()
+            return ShowValue(function(key)
+                if key == "castGlow" then return ns.CastGlowDefault() end
+                return TypeDefault(key)
+            end)
+        end }
+end
 -- Kick Ready: Colour (kickReady) and Mark (castKickMark), each the type's own switch, as toggles
 do
     local KICK = { { "colour", "kickReady" }, { "mark", "castKickMark" } }
@@ -1079,6 +1216,9 @@ Row{ key = "np.buffMax", kind = "range", path = "buffMax", choices = Steps(1, 16
 Row{ key = "np.debuffs", kind = "dropdown", path = "debuffs", tab = "auras", section = "np.debuffSection",
     choices = { "off", "all", { divider = true }, "mine", "dispel" },
     toggles = { exclusive = { "off", "all" }, tokens = { "mine", "dispel" }, empty = "all" } }
+-- Hide Debuffs: the same choices, in the Debuffs section where Hide Buffs sits in Buffs
+Row{ key = "np.hideDebuffs", kind = "choice", path = "hideDebuffs", choices = { "OFF", "PERMANENT", "900", "600", "300", "60" },
+    tab = "auras", section = "np.debuffSection", disabled = function() return TV("debuffs") == "off" end }
 Row{ key = "np.debuffSize", kind = "range", path = "debuffSize", choices = Steps(12, 50, 1), tab = "auras", section = "np.debuffSection",
     disabled = function() return TV("debuffs") == "off" end }
 Row{ key = "np.debuffMax", kind = "range", path = "debuffMax", choices = Steps(1, 16, 1), tab = "auras", section = "np.debuffSection",
@@ -1092,10 +1232,25 @@ Row{ key = "np.auraRows", kind = "choice", path = "auraRows", choices = { "one",
 Row{ key = "np.auraAlign", kind = "choice", path = "auraAlign", choices = { "left", "center", "right" },
     tab = "auras", section = "np.auraLook",
     disabled = function() return TV("buffs") ~= "off" and TV("debuffs") ~= "off" and TV("auraRows") == "one" end }
--- (lead: the two switches everything else in the section needs. Defensives first: they sit left of the plate,
--- crowd control right)
-Row{ key = "np.defensives", path = "defensives", tab = "auras", section = "np.ccSection", half = true, lead = true }
-Row{ key = "np.cc", path = "cc", tab = "auras", section = "np.ccSection", half = true, lead = true }
+-- Show (lead: everything else in the section needs one of them): Defensives (left of the plate) and Crowd
+-- Control (right) as toggles, and under a line Swap Sides (ccSwap). Saved in the
+-- defensives / cc switches
+local BIG_SPEC = { exclusive = { "none" }, tokens = { "defensives", "cc", "swap" }, empty = "none" }
+local BIG_KEYS = { defensives = "defensives", cc = "cc", swap = "ccSwap" }
+local function BigValue(read)
+    local on = {}
+    for _, token in ipairs(BIG_SPEC.tokens) do if read(BIG_KEYS[token]) then on[#on + 1] = token end end
+    return #on > 0 and table.concat(on, ",") or "none"
+end
+Row{ key = "np.bigAuras", kind = "dropdown", tab = "auras", section = "np.ccSection", lead = true, toggles = BIG_SPEC,
+    choices = { "none", { divider = true }, "defensives", "cc", { divider = true }, "swap" },
+    get = function() return BigValue(TV) end,
+    set = function(v)
+        local on, np = ns.Conditions.Set(v, BIG_SPEC), NP()
+        if not np then return end
+        for token, key in pairs(BIG_KEYS) do np.TypeSet(PIN.kind, key, on[token] and true or false) end
+    end,
+    resetValue = function() return BigValue(TypeDefault) end }
 local function NoBigAuras() return not (TV("cc") or TV("defensives")) end
 -- their own shape, swipe and timer; until picked they follow the Auras section's
 local function BigAuraRow(key, path, follows, default, choices)
@@ -1131,7 +1286,7 @@ local function ShowRow(key, cvar, path)
             S:SetPath(path, v == "combat")
             CombatRefresh()   -- (turning combat-only off puts the player's own value back first)
             if v ~= "combat" then SetGameCVar(cvar, v == "always") end
-            -- (Ballsy) Always means out of combat too: Blizzard's Always Show Nameplates goes on with it
+            -- Always means out of combat too: Blizzard's Always Show Nameplates goes on with it
             if v == "always" then SetGameCVar("nameplateShowAll", true) end
         end,
         resetValue = function() return "always" end,
@@ -1198,7 +1353,7 @@ end
 do
     local T = NP() or {}
     local FRIENDLY = { "players", "npcs", "minions" }   -- in NP.FRIENDLY_CVARS order
-    local function Picks() return (T.FriendlyHeld and T.FriendlyHeld()) or (T.FriendlyPicks and T.FriendlyPicks()) or "000" end
+    local function Picks() return (T.FriendlyChoice and T.FriendlyChoice()) or "000" end
     Row{ key = "np.friendlyShow", kind = "choice", choices = { "off", "always", "combat" }, tab = "visibility", section = "np.which",
         get = function()
             if S:GetPath("nameplates.friendlyInCombat") then return "combat" end
@@ -1208,8 +1363,8 @@ do
             if InCombatLockdown() or not T.SetFriendlyPicks then return end
             S:SetPath("nameplates.friendlyInCombat", v == "combat")
             CombatRefresh()   -- (turning combat-only off puts the player's picks back first)
-            if v == "off" then T.SetFriendlyPicks("000")
-            elseif v == "always" and T.FriendlyPicks() == "000" then T.SetFriendlyPicks("100") end
+            if v == "off" then T.SetFriendlyChoice("000")
+            elseif v == "always" and T.FriendlyChoice() == "000" then T.SetFriendlyChoice("100") end
             if v == "always" then SetGameCVar("nameplateShowAll", true) end   -- (as Show Enemy Plates)
         end,
         resetValue = function() return "always" end,
@@ -1227,13 +1382,21 @@ do
             local want, picks = {}, ""
             for token in tostring(value or ""):gmatch("[^,]+") do want[token] = true end
             for _, t in ipairs(FRIENDLY) do picks = picks .. (want[t] and "1" or "0") end
-            if T.FriendlyHeld() then ns.Tweaks.ForcedCVars("combatFriendly").combatFriendly = picks
-            else T.SetFriendlyPicks(picks) end
+            T.SetFriendlyChoice(picks)
+        end,
+        disabled = Locked, apply = function() end }
+    -- (a game switch: the Nameplates module off, it still works, as In Combat)
+    Row{ key = "np.friendlyCityHide", tab = "visibility", section = "np.which",
+        get = function() return S:GetPath("nameplates.friendlyCityHide") and true or false end,
+        set = function(on)
+            if InCombatLockdown() then return end
+            S:SetPath("nameplates.friendlyCityHide", on and true or false)
+            CombatRefresh()
         end,
         disabled = Locked, apply = function() end }
 end
--- (Always Show Plates, Blizzard's nameplateShowAll, was a switch here; Ballsy 11-29: with it off, Always
--- showed plates only in a fight. Always in either Show row now turns it on.)
+-- (Always Show Plates, Blizzard's nameplateShowAll, has no switch here: with it off, Always shows plates
+-- only in a fight, so Always in either Show row turns it on.)
 
 -- BEHAVIOUR: Stacking, then the switches in pairs
 local STACK = { enemy = 1, friendly = 2 }
@@ -1305,6 +1468,8 @@ S:FontRows{ module = "np", tab = "fonts", section = "np.fonts", apply = Refresh,
     { key = "nameOnly", path = "nameplates.nameOnlyFont" },
     { key = "health", path = "nameplates.healthFont" },
     { key = "level", path = "nameplates.levelFont" },
+    { key = "quest", path = "nameplates.questFont" },
     { key = "cast", path = "nameplates.castFont" },
+    { key = "auras", path = "nameplates.auraFont", autoSize = true },
     { key = "cc", path = "nameplates.ccFont", autoSize = true },
 } }

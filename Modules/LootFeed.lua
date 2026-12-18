@@ -4,8 +4,8 @@ local L = ns.L
 --------------------------------------------------
 -- LOOT FEED (Quality of Life > Bags and Looting > Loot Feed, off)
 -- What you loot floats up beside your character: the item's icon and "+3 Name" in its quality
--- colour, and money in coins, so you don't have to read the chat. Idea after OneForAll's loot feed
--- (GPL: ideas only). Items come from your own loot lines in the chat (the game's LOOT_ITEM_* strings
+-- colour, and money in coins, so you don't have to read the chat.
+-- Items come from your own loot lines in the chat (the game's LOOT_ITEM_* strings
 -- turned into patterns, so every language works and other players' loot never matches); money from
 -- the rise in your gold paired with the chat's money line, so a split shows only your share. A repeat
 -- of the same item joins its line. Placed in Edit Mode ("FlareUI Loot Feed", samples while it's open).
@@ -27,7 +27,6 @@ local WIDTH, HEIGHT = 220, 132
 local LIFE = 4.5          -- seconds a line lives
 local RISE = 40           -- pixels a second
 local FADE_IN, FADE_OUT = 0.4, 0.8
-local FADE_DIST = RISE * FADE_OUT -- pixels over which a line fades out at the top
 local SPACING = 22        -- between lines (more for a font over 14)
 local MAX_LINES = 6
 local JOIN = 1.5          -- a repeat this soon joins the line
@@ -88,15 +87,12 @@ local function NewLine(parent)
     line.text = line:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     line.text:SetPoint("LEFT", line.icon, "RIGHT", 5, 0)
     line.text:SetJustifyH("LEFT")
-    -- Show > Owned Count: how many of the item are in your bags, in the icon's corner as a stack count
-    line.owned = line:CreateFontString(nil, "OVERLAY", "NumberFontNormalSmall")
-    line.owned:SetPoint("BOTTOMRIGHT", line.icon, "BOTTOMRIGHT", 2, -2)
-    line.owned:Hide()
     return line
 end
 
--- (arpeks, on by default) an item line's owned count, read from your bags: again on BAG_UPDATE_DELAYED,
--- so the item just looted counts too
+-- (on by default) an item line's owned count, read from your bags: again on BAG_UPDATE_DELAYED,
+-- so the item just looted counts too. In the text, after the looted amount, in the Loot Window's grey:
+-- "Linen Cloth x3 (25 in bags)" (a number in the icon's corner would read as the amount looted).
 function LF.UpdateOwned(line)
     local db = GetDb()
     local id = type(line.key) == "number" and line.key or nil
@@ -105,8 +101,9 @@ function LF.UpdateOwned(line)
         local ok, count = pcall(C_Item.GetItemCount, id)
         if ok and type(count) == "number" then n = count end
     end
-    line.owned:SetText(n > 0 and n or "")
-    line.owned:SetShown(n > 0)
+    if line.base then
+        line.text:SetText(n > 0 and (line.base .. " |cff999999" .. L["(%d in bags)"]:format(n) .. "|r") or line.base)
+    end
 end
 function LF.UpdateAllOwned()
     for _, line in ipairs(lines) do LF.UpdateOwned(line) end
@@ -203,27 +200,39 @@ local function Smooth(t)
     return t * t * (3 - 2 * t)
 end
 
+-- Line Time (tweaks.lootFeedTime, 3 s): how long a line takes to rise through the feed.
+-- Longer = a slower rise, so a line stays readable in a fight. 3 s is the base speed (RISE, about 2.9 s).
+LF.MAX_TIME, LF.DEFAULT_TIME = 15, 3
+function LF.Timing()
+    local db = GetDb()
+    local seconds = tonumber(db and db.lootFeedTime)
+    if not seconds or seconds <= LF.DEFAULT_TIME then return RISE, LIFE end
+    seconds = math_min(seconds, LF.MAX_TIME)
+    return TOP_Y / seconds, seconds + FADE_OUT
+end
+
 local function OnUpdate(self, elapsed)
     -- newest first: each line rises, kept a line's height above the one below it
     local below
     local spacing = Spacing()
+    local rise, life = LF.Timing()
     for i = #lines, 1, -1 do
         local line = lines[i]
         line.age = line.age + elapsed
-        line.y = line.y + RISE * elapsed
+        line.y = line.y + rise * elapsed
         if below then line.y = math_max(line.y, below.y + spacing) end
         below = line
     end
     for i = #lines, 1, -1 do
         local line = lines[i]
-        if line.age >= LIFE or line.y >= TOP_Y then
+        if line.age >= life or line.y >= TOP_Y then
             Release(i)
         else
             local anchor = line.anchor or "BOTTOMLEFT"
             if line.placedAt ~= anchor then line:ClearAllPoints(); line.placedAt = anchor end
             line:SetPoint(anchor, holder, anchor, 0, line.y)
             local fadeIn = Smooth(line.age / FADE_IN)
-            local fadeOut = Smooth(math_min((LIFE - line.age) / FADE_OUT, (TOP_Y - line.y) / FADE_DIST))
+            local fadeOut = Smooth(math_min((life - line.age) / FADE_OUT, (TOP_Y - line.y) / (rise * FADE_OUT)))
             line:SetAlpha(fadeIn * fadeOut)
         end
     end
@@ -242,7 +251,8 @@ local function Add(key, icon, label, count, r, g, b, plain)
         if key and line.key == key and line.age < JOIN then
             line.count = line.count + count
             line.age = math_min(line.age, FADE_IN)
-            Fill(line, icon, plain and label or ItemText(line.count, label), r or 1, g or 1, b or 1)
+            line.base = plain and label or ItemText(line.count, label)
+            Fill(line, icon, line.base, r or 1, g or 1, b or 1)
             LF.UpdateOwned(line)
             return
         end
@@ -251,7 +261,8 @@ local function Add(key, icon, label, count, r, g, b, plain)
     -- At the Cursor: a new feed (nothing rising) starts at the pointer
     if #lines == 0 and AtCursor() then
         local x, y = GetCursorPosition()
-        local scale = UIParent:GetEffectiveScale()
+        -- (offsets are in the holder's own units: its Scale too)
+        local scale = holder:GetEffectiveScale()
         holder:ClearAllPoints()
         if Centered() then
             holder:SetPoint("BOTTOM", UIParent, "BOTTOMLEFT", x / scale, y / scale + 16)
@@ -263,7 +274,8 @@ local function Add(key, icon, label, count, r, g, b, plain)
     end
     local line = tremove(pool) or NewLine(holder)
     line.key, line.count, line.age, line.y = key, count, 0, 0
-    Fill(line, icon, (key and not plain) and ItemText(count, label) or label, r or 1, g or 1, b or 1)
+    line.base = (key and not plain) and ItemText(count, label) or label
+    Fill(line, icon, line.base, r or 1, g or 1, b or 1)
     LF.UpdateOwned(line)
     line:ClearAllPoints()
     line:SetPoint(line.anchor or "BOTTOMLEFT", holder, line.anchor or "BOTTOMLEFT", 0, 0)

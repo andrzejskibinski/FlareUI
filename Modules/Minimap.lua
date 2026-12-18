@@ -121,7 +121,7 @@ for _, spec in pairs(MM.SQUARE_BORDERS) do
         spec.style = style
     end
 end
--- (SupS) any Shared Media border, picked under FlareUI Thick: laid out as Thick (its numbers and
+-- Any Shared Media border, picked under FlareUI Thick: laid out as Thick (its numbers and
 -- its corner mask), at 16 px as on the other frames (ns.BorderEdgeSize). As Thin at 12 it came out
 -- thinner, with a gap to the map. It may not line up with the map's edge: the player's pick.
 MM.customBorders = {}
@@ -200,24 +200,25 @@ function MM.TitleRoom()
 end
 -- Sizes and centres the map frame (frame, on relative), the terrain and the backing to MM.ArtBox;
 -- dx, dy: an offset the terrain keeps (a node addon's scan). Returns the terrain's side.
+-- (only what changed is written: every refresh rewrote the map's size and point, and rewriting them
+-- can blank the map for a moment)
+function MM.SetBox(obj, w, h, relative, x, y)
+    local cw, ch = obj:GetSize()
+    if not (cw and ch and math.abs(cw - w) < 0.01 and math.abs(ch - h) < 0.01) then obj:SetSize(w, h) end
+    local point, rel, relPoint, px, py = obj:GetPoint(1)
+    if obj:GetNumPoints() == 1 and point == "CENTER" and rel == relative and relPoint == "CENTER"
+        and px and py and math.abs(px - x) < 0.01 and math.abs(py - y) < 0.01 then return end
+    obj:ClearAllPoints()
+    obj:SetPoint("CENTER", relative, "CENTER", x, y)
+end
 function MM.FitArt(frame, relative, terrain, back, dx, dy)
     local w, h, x, y, side, backW, backH, mapY = MM.ArtBox()
-    if frame then
-        frame:SetSize(w, h)
-        frame:ClearAllPoints()
-        frame:SetPoint("CENTER", relative, "CENTER", x, y)
-    end
+    if frame then MM.SetBox(frame, w, h, relative, x, y) end
     if back then
         MM.MaskBack(back)
-        back:SetSize(backW, backH)
-        back:ClearAllPoints()
-        back:SetPoint("CENTER", relative, "CENTER", x, mapY)
+        MM.SetBox(back, backW, backH, relative, x, mapY)
     end
-    if terrain then
-        terrain:SetSize(side, side)
-        terrain:ClearAllPoints()
-        terrain:SetPoint("CENTER", relative, "CENTER", x + (dx or 0), mapY + (dy or 0))
-    end
+    if terrain then MM.SetBox(terrain, side, side, relative, x + (dx or 0), mapY + (dy or 0)) end
     return side
 end
 local HEADER_HEIGHT = 19     -- Forever's header buttons (23 px art), a little smaller
@@ -259,7 +260,7 @@ function MM:ApplyFonts()
     if not db then return end
     ApplyFont(_G.MinimapZoneText, db.zoneFont)
     ApplyFont(_G.TimeManagerClockTicker, db.clockFont)
-    if self.FitClock then self.FitClock() end
+    if self.FitClock then self.FitClock(true) end
     -- Info Text: the coordinates
     local coords = Cluster.MinimapContainer and Cluster.MinimapContainer.PlayerCoords
     if coords and coords.CoordText then
@@ -351,8 +352,32 @@ end
 --------------------------------------------------
 -- 5. THE SQUARE MAP
 --------------------------------------------------
--- Other addons' minimap buttons read the GetMinimapShape global
-local function MinimapShape() return "SQUARE" end
+-- Other addons' minimap buttons read the GetMinimapShape global. Set when this file loads, not in Init
+-- (PLAYER_LOGIN): addons place their button at their own ADDON_LOADED, or in an EventUtil login callback,
+-- which runs before FlareUI's PLAYER_LOGIN; they read no shape (round) and kept it until dragged. Until
+-- Init it answers from the saved settings (there from FlareUI's ADDON_LOADED); a round or switched-off
+-- map leaves the answer to whatever was there before.
+MM.priorShape = _G.GetMinimapShape
+local function MinimapShape()
+    local square = squareStyle
+    if not MM.initialized then
+        local db = GetDb()
+        square = db ~= nil and db.enabled ~= false and db.style ~= "round"
+    end
+    if square then return "SQUARE" end
+    if MM.priorShape then return MM.priorShape() end
+    return "ROUND"
+end
+_G.GetMinimapShape = MinimapShape
+-- Once the settings are read (Core's ADDON_LOADED, before any addon loading after FlareUI): a switched-off
+-- or round map gives the global back. Minimap addons that load later (OpenMap - MiniMap, #313) take a
+-- GetMinimapShape of someone else's as "another addon changes the minimap" and stand aside. A square
+-- map sets it again (ApplySquareMap).
+function ns.MinimapShapeSettled()
+    local db = GetDb()
+    if db and db.enabled ~= false and db.style ~= "round" then return end
+    if _G.GetMinimapShape == MinimapShape then _G.GetMinimapShape = MM.priorShape end
+end
 
 local function SquareHybridMinimap()
     local hybrid = _G.HybridMinimap
@@ -478,13 +503,13 @@ local function CreateMapArt()
     back:SetColorTexture(0, 0, 0, 1)
     MM.Back = back   -- (sized with the map frame: MM.FitArt)
 
-    -- Keep the stationary border during a scan, but not the opaque backing: with the real map
-    -- away it leaves a black rectangle wherever the scanner has no replacement terrain to draw.
-    -- Both still follow an explicitly hidden map (Toggle Minimap key, a full fade).
+    -- Keep the stationary border during a scan or while the map is reparented away, but not the
+    -- opaque backing: with the real map away it leaves a black rectangle behind any replacement
+    -- view. Both still follow an explicitly hidden map (Toggle Minimap key, a full fade).
     local function FollowMapShown()
         local shown = MinimapFrame:IsShown()
         frame:SetShown(shown)
-        back:SetShown(shown and not Scan.Busy())
+        back:SetShown(shown and not Scan.Busy() and not MM.MapAway())
     end
     Scan.UpdateArt = FollowMapShown
     MinimapFrame:HookScript("OnShow", FollowMapShown)
@@ -625,7 +650,12 @@ local function StyleHeader()
         ticker:SetPoint("RIGHT", clock, "RIGHT", -PLATE_INSET, 0)
         ticker:SetFontObject("GameFontHighlight")
 
-        local function FitClock()
+        -- (the clock updates every second, its text once a minute: measured only when the text changed,
+        -- or when asked to after a font change)
+        local function FitClock(force)
+            local text = ticker:GetText()
+            if force ~= true and text == MM.clockText then return end
+            MM.clockText = text
             local width = MM.ClockWidth(ticker)
             if width == clock:GetWidth() then return end
             clock:SetWidth(width)
@@ -786,7 +816,7 @@ Bar.sources = {
 }
 -- Friends and Guild: how many are online, and who while you point at the cell (tip). Names and zones that can't be
 -- read are left out.
-Bar.TIP_MAX = 25
+Bar.TIP_MAX, Bar.SAME_ZONE = 25, { 0.3, 1, 0.3 }
 local function Plain(v) return canaccessvalue(v) and type(v) == "string" and v ~= "" and v or nil end
 function Bar.FriendCount()
     local _, online = 0, 0
@@ -836,12 +866,16 @@ function Bar.ListTip(owner, title, list)
     ns.OwnGameTooltip(owner, "ANCHOR_BOTTOMLEFT")
     GameTooltip:AddLine(title)
     table.sort(list, function(a, b) return a.name < b.name end)
+    -- the zone of anyone in yours shows green, as the well-known guild and friends info texts do
+    local here = GetRealZoneText and Plain(GetRealZoneText())
     for i = 1, math.min(#list, Bar.TIP_MAX) do
         local entry = list[i]
         local color = entry.class and RAID_CLASS_COLORS and RAID_CLASS_COLORS[entry.class]
         local r, g, b = 1, 1, 1
         if color then r, g, b = color.r, color.g, color.b end
-        GameTooltip:AddDoubleLine(entry.name, entry.where or "", r, g, b, 0.7, 0.7, 0.7)
+        local zr, zg, zb = 0.7, 0.7, 0.7
+        if here and entry.where == here then zr, zg, zb = Bar.SAME_ZONE[1], Bar.SAME_ZONE[2], Bar.SAME_ZONE[3] end
+        GameTooltip:AddDoubleLine(entry.name, entry.where or "", r, g, b, zr, zg, zb)
     end
     if #list > Bar.TIP_MAX then GameTooltip:AddLine(L["and %d more"]:format(#list - Bar.TIP_MAX), 0.7, 0.7, 0.7) end
     if #list == 0 then GameTooltip:AddLine(L["Nobody is online."], 0.7, 0.7, 0.7) end
@@ -884,7 +918,7 @@ Bar.sources.ammo = {
     sample = "|TInterface\\Icons\\INV_Ammo_Arrow_02:0|t 8888",
     events = { "UNIT_INVENTORY_CHANGED", "PLAYER_EQUIPMENT_CHANGED", "BAG_UPDATE_DELAYED" },
 }
--- Soul Shards (minn, a warlock): the shards in your bags, with the shard's icon; red with none
+-- Soul Shards: the shards in your bags, with the shard's icon; red with none
 Bar.SOUL_SHARD, Bar.SHARD_ICON = 6265, 134075
 function Bar.ShardText()
     local count = C_Item.GetItemCount and C_Item.GetItemCount(Bar.SOUL_SHARD) or 0
@@ -952,14 +986,24 @@ function Bar.Need(i)
     return width + Bar.PAD
 end
 
-function Bar.Fill(timedOnly)
+function Bar.Listens(source, event)
+    for _, e in ipairs(source.events or {}) do if e == event then return true end end
+    return false
+end
+-- event: only the cells whose source listens to it (money and bag events come often while looting);
+-- a cell whose text is the same is not written again
+function Bar.Fill(timedOnly, event)
     local now = GetTime()
     for i, side in ipairs(Bar.SIDES) do
         local source = Bar.sources[Bar.picks[side]]
+        local cell = Bar.cells[i]
         if not source then
-            Bar.cells[i]:SetText("")
+            if cell:GetText() ~= "" then cell:SetText("") end
+        elseif event and not Bar.Listens(source, event) then
+            -- (another cell's event)
         elseif not timedOnly or (source.every and now - (Bar.at[i] or 0) >= source.every - 0.05) then
-            Bar.cells[i]:SetText(source.text())
+            local text = source.text()
+            if cell:GetText() ~= text then cell:SetText(text) end
             Bar.at[i] = now
         end
     end
@@ -994,7 +1038,7 @@ local function CreateBar()
         end
     end
     -- (a blank bar at login: Core.lua ns.FontRedraw draws the cells anew)
-    f:SetScript("OnEvent", function() Bar.Fill() end)
+    f:SetScript("OnEvent", function(_, event) Bar.Fill(nil, event ~= "PLAYER_ENTERING_WORLD" and event or nil) end)
     f:SetScript("OnShow", function() Bar.Fill(); Bar.Tick() end)
     f:SetScript("OnHide", function() Bar.Tick() end)
     Bar.frame = f
@@ -1229,9 +1273,9 @@ local function PlaceCoords()
 end
 
 -- The world map's coordinates in the same style; one anchor per label so the bigger font is not cut
--- by its 100 px frame. Leatrix Maps has its own coordinate footer there: left alone.
+-- by its 100 px frame. Leatrix Maps and OpenMap draw their own coordinate footers there: left alone.
 local function RestyleWorldMapCoords()
-    if C_AddOns.IsAddOnLoaded("Leatrix_Maps") then return end
+    if C_AddOns.IsAddOnLoaded("Leatrix_Maps") or C_AddOns.IsAddOnLoaded("OpenMap") then return end
     local map = _G.WorldMapFrame
     for _, frame in ipairs(map and map.overlayFrames or {}) do
         if frame.PlayerCoords and frame.CursorCoords then
@@ -1325,10 +1369,10 @@ local function EQoLHidesSun()
 end
 
 local placingSun = false
-local function PlaceSun()
-    local sun = Cluster.DielFrame
-    if not sun or placingSun or (squareStyle and not MM.Frame) then return end
-    placingSun = true
+-- The guard flags below (placingSun, sizingCluster, lifting, placing) stop a pass from starting itself
+-- again through hooks. Each pass runs under pcall so an error in it (another addon's hook on a frame
+-- it touches) still clears the flag: a stuck flag would stop the pass until /reload.
+function MM.PlaceSunNow(sun)
     local scale, point, relative, relativePoint, x, y = SunSpot()
     -- Blizzard's parent: a borrowed one carries someone else's scale and visibility
     if sun:GetParent() ~= Cluster.MinimapContainer then sun:SetParent(Cluster.MinimapContainer) end
@@ -1337,11 +1381,20 @@ local function PlaceSun()
     sun:ClearAllPoints()
     sun:SetPoint(point, relative, relativePoint, x, y)
     if squareStyle then Raise(sun, 1) end
+end
+local function PlaceSun()
+    local sun = Cluster.DielFrame
+    -- (a HUD or another map addon that has the map, OpenMap Minimap among them, docks the badge
+    -- itself: both putting it back would fight four times a second. The Refresh on its return (WatchMapHome) places it.)
+    if not sun or placingSun or (squareStyle and not MM.Frame) or MM.MapAway() then return end
+    placingSun = true
+    local ok, err = pcall(MM.PlaceSunNow, sun)
     placingSun = false
+    if not ok then geterrorhandler()(err) end
 end
 
 local function SunMoved(sun)
-    if squareStyle and not MM.Frame then return false end
+    if (squareStyle and not MM.Frame) or MM.MapAway() then return false end
     local scale, point, relative, relativePoint, x, y = SunSpot()
     if sun:GetParent() ~= Cluster.MinimapContainer or sun:GetNumPoints() ~= 1
         or math.abs(sun:GetScale() - scale) > 0.001 then
@@ -1355,7 +1408,7 @@ end
 -- EnhanceQoL's "Minimap moon" places the badge on Minimap (top right by default, over the calendar)
 -- and hooks its SetPoint / SetAllPoints to put it back there, so the two hooks would fight and
 -- theirs would win. Every one of its paths (hooks, events, settings) calls
--- EnhanceQoL.functions.ApplySquareMinimapDial by name: that function now only shows or hides it.
+-- EnhanceQoL.functions.ApplySquareMinimapDial by name: replaced, it only shows or hides it.
 local function SilenceEQoLMoon()
     local eqol = _G.EnhanceQoL
     local fns = type(eqol) == "table" and eqol.functions
@@ -1431,9 +1484,9 @@ MM.Moves = {
     SUN_SQUARE_ANGLE = 225,
     handles = {},                                   -- key -> handle
 }
--- (no "Shift+drag to move" line in the icons' own tooltips: it opened a second box over the LFG eye's
--- own tooltip and cluttered the rest; removed. The handle's tip still shows
--- with Shift or Ctrl held, or in Edit Mode.)
+-- (no "Shift+drag to move" line in the icons' own tooltips: it would open a second box over the LFG
+-- eye's own tooltip and clutter the rest. The handle's tip shows with Shift or Ctrl held, or in Edit
+-- Mode.)
 do
     local Moves = MM.Moves
     local DragStop
@@ -1696,7 +1749,14 @@ do
         Moves.watch:RegisterEvent("PLAYER_REGEN_DISABLED")
         Moves.watch:RegisterEvent("PLAYER_REGEN_ENABLED")
         Moves.watch:SetScript("OnEvent", function(_, event)
-            if event == "GLOBAL_MOUSE_UP" then DragStop() else Moves.UpdateHandles() end
+            if event == "GLOBAL_MOUSE_UP" then return DragStop() end
+            -- a key press walks the icons only when Shift or Ctrl changed (not Alt, not a repeat)
+            if event == "MODIFIER_STATE_CHANGED" then
+                local mods = (IsShiftKeyDown() and 1 or 0) + (IsControlKeyDown() and 2 or 0)
+                if mods == Moves.lastMods then return end
+                Moves.lastMods = mods
+            end
+            Moves.UpdateHandles()
         end)
         LEM:RegisterCallback("enter", function() Moves.editing = true; Moves.UpdateHandles() end)
         LEM:RegisterCallback("exit", function()
@@ -1718,9 +1778,12 @@ local sizingCluster = false
 local function SizeCluster()
     if sizingCluster then return end
     sizingCluster = true
-    local size = MM.MapSide() + 2 * FRAME_PAD
-    Cluster:SetSize(size, size)
+    local ok, err = pcall(function()
+        local size = MM.MapSide() + 2 * FRAME_PAD
+        Cluster:SetSize(size, size)
+    end)
     sizingCluster = false
+    if not ok then geterrorhandler()(err) end
 end
 
 -- Edit Mode's Size setting as a scale; 1 until Edit Mode has it
@@ -1885,13 +1948,12 @@ end
 local hoverTicker
 local function CoordsFrame() return Cluster.MinimapContainer and Cluster.MinimapContainer.PlayerCoords end
 
+-- The map's own coordinates text stays hidden: coordinates are an Info Bar cell. Blizzard's own
+-- option (minimapShowPlayerCoords) is left alone.
 local function ShowCoords(shown)
     local coords = CoordsFrame()
     if coords then coords:SetAlpha(shown and 1 or 0) end
 end
-
--- The map's own coordinates text stays hidden: coordinates are an Info Bar cell. Blizzard's own
--- option (minimapShowPlayerCoords) is left alone.
 
 -- Info Bar On Mouseover (minimap.infoBarHover, off): the bar shows only while you point at the map
 function MM.BarHover()
@@ -1899,7 +1961,7 @@ function MM.BarHover()
     return db and db.infoBarHover == true and Bar.shown or false
 end
 
--- (deroostr) Addon Buttons > Only on Mouseover (minimap.buttonsHover, off): the addon buttons on
+-- Addon Buttons > Only on Mouseover (minimap.buttonsHover, off): the addon buttons on
 -- the map's edge (left out of the drawer) are see-through until you point at the map or at one of them. Square
 -- map: everything on MM.ButtonHolder; round map: the LibDBIcon buttons still on the map. The drawer's aren't.
 function MM.ButtonsHover()
@@ -1922,8 +1984,9 @@ function MM.EdgeButtons()
     end
     return edgeList
 end
-function MM.EdgeButtonOver()
-    for _, b in ipairs(MM.EdgeButtons()) do
+-- (list: the edge buttons already gathered this pass, so a hover tick walks the map's children once)
+function MM.EdgeButtonOver(list)
+    for _, b in ipairs(list or MM.EdgeButtons()) do
         if b:IsShown() and b:IsMouseOver() then return true end
     end
     return false
@@ -1933,14 +1996,30 @@ end
 local function HoverWanted()
     return GetDb() and (MM.BarHover() or MM.ButtonsHover()) or false
 end
-local function ShowHovered(over)
+-- A faded button its addon shows again itself (its own SetAlpha after a reload: rudy's Geared Forever
+-- 12-15) stays faded until the map is pointed at
+local inEdgeAlpha = false
+local function KeepEdgeFaded(b)
+    if inEdgeAlpha or not b.FlareUI_EdgeFaded or MM.edgeOver or not MM.ButtonsHover() then return end
+    inEdgeAlpha = true
+    b:SetAlpha(0)
+    inEdgeAlpha = false
+end
+local function ShowHovered(over, list)
     ShowCoords(false)
     if Bar.frame then Bar.frame:SetAlpha((not MM.BarHover() or over) and 1 or 0) end
     -- the edge buttons; off, back as they were (only those FlareUI faded)
     local fade = MM.ButtonsHover()
-    for _, b in ipairs(MM.EdgeButtons()) do
+    MM.edgeOver = over and true or false
+    for _, b in ipairs(list or MM.EdgeButtons()) do
         if fade then
+            if not b.FlareUI_EdgeAlphaHooked and not (b.IsProtected and b:IsProtected()) then
+                b.FlareUI_EdgeAlphaHooked = true
+                hooksecurefunc(b, "SetAlpha", KeepEdgeFaded)
+            end
+            inEdgeAlpha = true
             b:SetAlpha(over and 1 or 0)
+            inEdgeAlpha = false
             b.FlareUI_EdgeFaded = true
             -- pointing at a hidden button counts as pointing at the map
             if not b.FlareUI_EdgeHooked and b.HookScript then
@@ -1948,8 +2027,8 @@ local function ShowHovered(over)
                 b:HookScript("OnEnter", function() if MM.OnMapEnter then MM.OnMapEnter() end end)
             end
         elseif b.FlareUI_EdgeFaded then
-            b:SetAlpha(1)
             b.FlareUI_EdgeFaded = nil
+            b:SetAlpha(1)
         end
     end
 end
@@ -1962,8 +2041,10 @@ local function UpdateCoordsHover()
     end
     -- mid-scan the coordinates are the scan's to hide (Lueur puts back what it found at the end)
     if Scan.Busy() then return end
-    local over = Cluster:IsMouseOver() or (MM.ButtonsHover() and MM.EdgeButtonOver())
-    ShowHovered(over)
+    -- (gathered once per tick: the check and the fade walk the same list)
+    local list = MM.EdgeButtons()
+    local over = Cluster:IsMouseOver() or (MM.ButtonsHover() and MM.EdgeButtonOver(list))
+    ShowHovered(over, list)
     if not over and hoverTicker then hoverTicker:Cancel(); hoverTicker = nil end
 end
 
@@ -2081,9 +2162,10 @@ end
 --   ADDON_ACTION_BLOCKED): Blizzard's untouched map pings, and the square's corners don't ping. The
 --   wheel still zooms.
 local surface
-local function InBattleground()
-    local inInstance, kind = IsInInstance()
-    return inInstance and kind == "pvp" or false
+-- Inside any instance PingLocation is blocked for addons (Archy 12-15: a dungeon, ADDON_ACTION_BLOCKED,
+-- battlegrounds before): there the clicks go through to Blizzard's map, which pings itself
+local function PingsBlocked()
+    return IsInInstance() and true or false
 end
 
 -- (the mouse of FlareUI's own plain frame: allowed in a fight too. Its clicks only: EnableMouse would turn
@@ -2100,7 +2182,7 @@ function MM.UpdateMapMouse()
     surface:SetShown(not MM.MapAway())
     local db = GetDb()
     local menuOn = db and db.microMenu and true or false
-    local ownPings = squareStyle and not InBattleground()
+    local ownPings = squareStyle and not PingsBlocked()
     if surface.SetMouseClickEnabled then surface:SetMouseClickEnabled(menuOn or ownPings)
     else surface:EnableMouse(menuOn or ownPings) end
     if surface.SetPassThroughButtons and not InCombatLockdown() then
@@ -2145,10 +2227,10 @@ local function CreateMapSurface()
             if db and db.microMenu then ToggleMenu() end
             return
         end
-        if squareStyle and not InBattleground() then Ping() end
+        if squareStyle and not PingsBlocked() then Ping() end
     end)
     MM.UpdateMapMouse()
-    -- a battleground's start or end
+    -- entering or leaving an instance
     local events = CreateFrame("Frame")
     events:RegisterEvent("PLAYER_ENTERING_WORLD")
     events:RegisterEvent("ZONE_CHANGED_NEW_AREA")
@@ -2179,7 +2261,7 @@ local function AddEditModeSettings()
           desc = L["How big the minimap is, in 5% steps."],
           -- (the round map: Blizzard's own Size row)
           hidden = function() return not squareStyle end },
-        -- (Malibu Ken 12-01) the map itself bigger or smaller; the border and text keep their size
+        -- the map itself bigger or smaller; the border and text keep their size
         { name = L["Map Size"], kind = LEM.SettingType.Slider, default = 100,
           minValue = MM.SIDE_MIN, maxValue = MM.SIDE_MAX, valueStep = MM.SCALE_STEP,
           formatter = function(value) return value end,
@@ -2353,9 +2435,9 @@ end
 local STRATA_RANK = { BACKGROUND = 1, LOW = 2, MEDIUM = 3, HIGH = 4, DIALOG = 5, FULLSCREEN = 6,
     FULLSCREEN_DIALOG = 7, TOOLTIP = 8 }
 local liftHooked = setmetatable({}, { __mode = "k" })
--- (Br41n 11-30) An addon's button whose icon sits on a child frame of its own strata or level: lifting the
--- button (above the border, into the drawer) left that child underneath, so only the button's dark
--- backdrop showed. Its children move up by as much as the button just did (from oldStrata / oldLevel),
+-- An addon's button whose icon sits on a child frame of its own strata or level: lifting the button
+-- (above the border, into the drawer) would leave that child underneath, so only the button's dark
+-- backdrop would show. Its children move up by as much as the button just did (from oldStrata / oldLevel),
 -- so they keep their order around it: a backdrop meant to sit under the icon stays under it. Two
 -- levels deep; protected ones are left alone in a fight. Nothing moved: nothing to do.
 function MM.RaiseChildren(button, oldStrata, oldLevel, depth)
@@ -2385,14 +2467,22 @@ end
 MM.PIN_LIBS = { "HereBeDragons-Pins-2.0", "HereBeDragons-Pins-1.0" }
 -- map pins other addons draw on the minimap, by name (the drawer's list, MinimapBag.lua C.PINS). Questie's
 -- come from its own copy of the pin library, which the lookup above can't see
+-- (a frame's name never changes: its answer is kept, so the lift passes don't match hundreds of pin names
+-- again every few seconds; only once the drawer's list is there to match against)
+MM.pinByName = setmetatable({}, { __mode = "k" })
 function MM.IsPinByName(frame)
+    local known = frame and MM.pinByName[frame]
+    if known ~= nil then return known end
     local name = frame and frame.GetName and frame:GetName()
     if type(name) ~= "string" then return false end
-    local list = ns.MinimapBag and ns.MinimapBag.PIN_NAMES or {}
+    local list = ns.MinimapBag and ns.MinimapBag.PIN_NAMES
+    if not list then return false end
+    local pin = false
     for i = 1, #list do
-        if name:find(list[i]) then return true end
+        if name:find(list[i]) then pin = true; break end
     end
-    return false
+    MM.pinByName[frame] = pin
+    return pin
 end
 -- the pin libraries' lookup tables, read once per pass rather than once per child
 function MM.PinSets()
@@ -2414,7 +2504,7 @@ function MM.IsMapPin(frame, sets)
     return false
 end
 local function LiftButton(child, strata, want, sets)
-    -- (Questie's pins by name: hooking each one cost a full lift pass whenever pins showed and hid)
+    -- (Questie's pins by name: hooking each one costs a full lift pass whenever pins show and hide)
     if MM.IsMapPin(child, sets) or MM.IsPinByName(child) then return end
     if not (child and child.IsObjectType and child:IsObjectType("Button")) or (child.IsForbidden and child:IsForbidden())
             or (InCombatLockdown() and child:IsProtected()) then
@@ -2460,10 +2550,30 @@ function MM.OnMap(button)
     local parent = button and button:GetParent()
     return parent ~= nil and (parent == MinimapFrame or parent == MM.ButtonHolder)
 end
+-- HidingBar collects only the direct children of Minimap and MinimapBackdrop (plus LibDBIcon's new
+-- buttons): a button already moved to MM.ButtonHolder is never found, so it would stay on the map. While it collects, the buttons stay where their addon put them. FlareUI loads first, so before
+-- HidingBar has loaded, its enable state answers.
+function MM.HidingBarCollects()
+    local bar = _G.HidingBarAddon
+    if type(bar) == "table" then
+        local config = bar.pConfig
+        return not (type(config) == "table" and config.grabMinimap == false)
+    end
+    local addons = C_AddOns
+    if not (addons and addons.GetAddOnEnableState) then return false end
+    local ok, state = pcall(addons.GetAddOnEnableState, "HidingBar", UnitName("player"))
+    return ok and type(state) == "number" and state > 0 or false
+end
+
 function MM.LiftMapButtons()
     local art = MM.Frame
     if not art or lifting or MM.MapAway() then return end
     lifting = true
+    local ok, err = pcall(MM.LiftMapButtonsNow, art)
+    lifting = false
+    if not ok then geterrorhandler()(err) end
+end
+function MM.LiftMapButtonsNow(art)
     local want = MinimapFrame:GetFrameLevel() + 2
     if art:GetFrameLevel() ~= want then art:SetFrameLevel(want) end
     local strata = art:GetFrameStrata()
@@ -2481,8 +2591,9 @@ function MM.LiftMapButtons()
     -- border's strata, under the world map. The map draws its children with itself, whatever their
     -- strata, so a border over the map would cover them all: those buttons hang on MM.ButtonHolder,
     -- above the border, still anchored to the map where LibDBIcon puts them.
+    local collector = MM.HidingBarCollects()
     local lib = LibStub and LibStub("LibDBIcon-1.0", true)
-    if lib and lib.GetButtonList then
+    if lib and lib.GetButtonList and not collector then
         for _, name in ipairs(lib:GetButtonList() or {}) do
             local button = lib:GetMinimapButton(name)
             -- (one in the addon drawer is parked off the map)
@@ -2496,7 +2607,7 @@ function MM.LiftMapButtons()
     -- other addons' own buttons left on the map (not in the drawer): the same, on the holder. Their
     -- anchors to the map stay; one that runs its own round drag keeps it (it ignores the map's shape).
     local holder, Bag = MM.ButtonHolder, ns.MinimapBag
-    if holder and Bag and Bag.ForeignButtons then
+    if holder and Bag and Bag.ForeignButtons and not collector then
         for _, button in ipairs(Bag.ForeignButtons(MinimapFrame, sets)) do
             if button:IsShown() and not (InCombatLockdown() and button:IsProtected()) then
                 if button.HasFixedFrameStrata and button:HasFixedFrameStrata() then button:SetFixedFrameStrata(false) end
@@ -2506,7 +2617,13 @@ function MM.LiftMapButtons()
         end
         for _, button in ipairs({ holder:GetChildren() }) do LiftButton(button, above, want, sets) end
     end
-    lifting = false
+    -- a button brought to the edge after the last hover pass (made late at login) fades at once with Only on
+    -- Mouseover, not at the next pointing at the map (rudy 12-15: Geared Forever's showed after every reload)
+    if holder and MM.ButtonsHover() and not MM.edgeOver then
+        for _, button in ipairs({ holder:GetChildren() }) do
+            if not button.FlareUI_EdgeFaded then UpdateCoordsHover() break end
+        end
+    end
 end
 
 -- /fui mapdebug: the border's layer, then every button on the map, its backdrop and the cluster, with
@@ -2577,7 +2694,11 @@ local function EdgePoint(angle, half, halfY)
 end
 
 -- the packed row: the buttons with no spot of their own, in name order
+-- (one order per pass: MM.PlaceAllButtons keeps it while it places every button, which made
+-- placing slower with the square of the button count)
 local function StackIndex(button)
+    local order = MM.stackOrder
+    if order then return order[buttonName[button]] or order.n + 1 end
     local lib = LibStub and LibStub("LibDBIcon-1.0", true)
     local names, spots = {}, Spots()
     for _, name in ipairs(lib and lib:GetButtonList() or {}) do
@@ -2590,8 +2711,10 @@ local function StackIndex(button)
         if not spots[name] and MM.OnMap(b) and b:IsShown() then names[#names + 1] = name end
     end
     table.sort(names)
-    for i, name in ipairs(names) do if name == buttonName[button] then return i end end
-    return #names + 1
+    order = { n = #names }
+    for i, name in ipairs(names) do order[name] = i end
+    if MM.stackPassing then MM.stackOrder = order end
+    return order[buttonName[button]] or order.n + 1
 end
 
 local function PlaceButton(button)
@@ -2613,10 +2736,12 @@ local function PlaceButton(button)
         -- FlareUI's own button being dragged: the pointer's angle, on the square
         x, y = EdgePoint(button.FlareUI_DragAngle, half, halfY)
     elseif button:GetScript("OnUpdate") then
-        -- being dragged: LibDBIcon's angle, on the square
+        -- being dragged: LibDBIcon's angle, on the square (kept for the drop: an addon that places its
+        -- button once more as it lets go must not save the spot this puts it on)
         local _, _, _, px, py = button:GetPoint(1)
         if not (px and py) or (px == 0 and py == 0) then return end
-        x, y = EdgePoint(math.deg(math.atan2(py, px)), half, halfY)
+        button.FlareUI_DropAngle = math.deg(math.atan2(py, px))
+        x, y = EdgePoint(button.FlareUI_DropAngle, half, halfY)
     elseif Spots()[name] then
         x, y = EdgePoint(Spots()[name], half, halfY)
     else
@@ -2632,34 +2757,49 @@ local function PlaceButton(button)
     local _, _, _, cx, cy = button:GetPoint(1)
     if cx and cy and math.abs(cx - x) < 0.5 and math.abs(cy - y) < 0.5 then return end
     placing = true
-    button:ClearAllPoints()
-    button:SetPoint("CENTER", MinimapFrame, "CENTER", x, y)
+    local ok, err = pcall(function()
+        button:ClearAllPoints()
+        button:SetPoint("CENTER", MinimapFrame, "CENTER", x, y)
+    end)
     placing = false
+    if not ok then geterrorhandler()(err) end
 end
 
 -- a drop saves the spot (the angle of where it was let go)
 local function SaveSpot(button)
     local name = buttonName[button]
-    local _, _, _, px, py = button:GetPoint(1)
-    if name and px and py and not (px == 0 and py == 0) then
+    local angle = button.FlareUI_DropAngle
+    button.FlareUI_DropAngle = nil
+    if not angle then
+        local _, _, _, px, py = button:GetPoint(1)
+        if not (px and py) or (px == 0 and py == 0) then return end
         py = py - MM.TitleRoom() / 2   -- (from the middle of the box the spots lie on: PlaceButton)
-        Spots()[name] = math.deg(math.atan2(py, px)) % 360
+        angle = math.deg(math.atan2(py, px))
+    end
+    if name then
+        Spots()[name] = angle % 360
         MM.PlaceAllButtons()
     end
 end
 
 function MM.PlaceAllButtons()
-    for _, b in pairs(MM.extraButtons) do PlaceButton(b) end
-    local lib = LibStub and LibStub("LibDBIcon-1.0", true)
-    if not (lib and lib.GetButtonList) then return end
-    for _, name in ipairs(lib:GetButtonList() or {}) do PlaceButton(lib:GetMinimapButton(name)) end
+    MM.stackPassing, MM.stackOrder = true, nil
+    local ok, err = pcall(function()
+        for _, b in pairs(MM.extraButtons) do PlaceButton(b) end
+        local lib = LibStub and LibStub("LibDBIcon-1.0", true)
+        if not (lib and lib.GetButtonList) then return end
+        for _, name in ipairs(lib:GetButtonList() or {}) do PlaceButton(lib:GetMinimapButton(name)) end
+    end)
+    MM.stackPassing, MM.stackOrder = nil, nil
+    if not ok then error(err, 0) end
 end
 
 -- Popular addons with a minimap button of their own (not LibDBIcon): placed for their own idea of the
 -- map, so on the square map they sat apart from the row. Adopted like LibDBIcon's:
 -- in the packed row, dragged along the square edge, the spot saved under the frame's name. Their own
 -- placing still runs (a SetPoint), and the hook puts them back on the square.
-MM.OWN_BUTTONS = { "HappyCamperMinimapButton", "LoreForeverMinimapButton" }
+MM.OWN_BUTTONS = { "HappyCamperMinimapButton", "LoreForeverMinimapButton", "LFGForeverMinimapButton",
+    "WhisperMessengerMinimapIcon", "WardrobeMinimapButton" }
 function MM.AdoptOwnButtons()
     local added = false
     for _, name in ipairs(MM.OWN_BUTTONS) do
@@ -2764,7 +2904,7 @@ local function FlareButton()
             GameTooltip:Hide()
             db.flareButton = false
             if ns.MinimapBag and ns.MinimapBag.FlareChanged then ns.MinimapBag.FlareChanged() else MM.UpdateFlareButton() end
-            print("|cff00ccffFlareUI:|r " .. L["Minimap button hidden. Turn it back on in Settings > Minimap > Addon Buttons."])
+            ns.Print(L["Minimap button hidden. Turn it back on in Settings > Minimap > Addon Buttons."])
             if ns.SettingsPanel and ns.SettingsPanel.Refresh then pcall(ns.SettingsPanel.Refresh, ns.SettingsPanel) end
         elseif ns.SettingsPanel then
             ns.SettingsPanel:Toggle()
@@ -2820,7 +2960,13 @@ local function WatchMapButtons()
     local loader = CreateFrame("Frame")
     loader:RegisterEvent("ADDON_LOADED")
     loader:RegisterEvent("PLAYER_LOGIN")
-    loader:SetScript("OnEvent", function() MM.PullButtonsIn() end)
+    -- (addons loading in a row: one pull 0.1 s after the last, not one each)
+    loader:SetScript("OnEvent", function(_, event)
+        if event == "PLAYER_LOGIN" then return MM.PullButtonsIn() end
+        if MM.pullPending then return end
+        MM.pullPending = true
+        C_Timer.After(0.1, function() MM.pullPending = nil; MM.PullButtonsIn() end)
+    end)
     MM.LiftMapButtons()
     -- LibDBIcon tells when it makes a button (an addon registering late)
     local lib = LibStub and LibStub("LibDBIcon-1.0", true)
@@ -2858,6 +3004,7 @@ local function WatchMapHome()
         if MM.MapAway() then
             if not wasAway then
                 wasAway = true
+                if Scan.UpdateArt then Scan.UpdateArt() end
                 MM.UpdateMapMouse()
                 if MM.iconsFaded then SetIcons() end   -- (the HUD's dots show whatever our fade is)
             end
@@ -2867,6 +3014,7 @@ local function WatchMapHome()
         wasAway = false
         local function Home()
             if MM.MapAway() then return end
+            if Scan.UpdateArt then Scan.UpdateArt() end
             MM.UpdateMapMouse()
             if MM.iconsFaded then SetIcons() end
             if MM.mapFaded or squareStyle then SetMask() end
@@ -3114,7 +3262,7 @@ function MM:Init()
     if self.initialized then return end
     EventUtil.ContinueOnAddOnLoaded("Blizzard_BattlefieldMap", SkinZoneMap)
     if not (MinimapFrame and Cluster and Cluster.ZoneTextButton and Cluster.Tracking and Cluster.MinimapContainer and _G.GameTimeFrame) then
-        print("|cffff0000FlareUI:|r Minimap module could not find the Blizzard minimap cluster.")
+        ns.Print("The minimap could not find Blizzard's minimap cluster.", true)
         return
     end
     local db = GetDb()

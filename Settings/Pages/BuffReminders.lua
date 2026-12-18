@@ -30,8 +30,6 @@ Row{ key = "br.group", kind = "choice", tab = "reminders", path = "auras.reminde
 Row{ key = "br.extras", kind = "dropdown", tab = "reminders", path = "auras.reminder.extras",
     choices = function() return BR() and BR().ExtraChoices() or {} end,
     toggles = { exclusive = { "none" }, tokens = BR() and BR().ExtraKeys() or {}, empty = "none" } }
-Row{ key = "br.playstyle", kind = "choice", tab = "reminders", path = "auras.reminder.playstyle",
-    choices = { "auto", "melee", "caster", "healer", "tank" } }
 -- Consumables: one dropdown of toggles, food, flask and elixirs (where they show is on the When and Where
 -- tab), then the elixirs' rows. auras.reminder.consumables is off with none ticked, else where they show.
 local function ConsumablesOn() return (S:GetPath("auras.reminder.consumables") or "off") ~= "off" end
@@ -93,7 +91,7 @@ Row{ key = "br.elixirs", kind = "dropdown", tab = "reminders", parent = "br.cons
         return d.elixirs or "none"
     end,
     disabled = function() return not ElixirsOn() end }
--- Only Items in Your Bags (off; GitHub #230): food and flask remind only while you carry one
+-- Only Items in Your Bags (off): food, flask and elixirs remind only while you carry one
 Row{ key = "br.consumablesInBags", tab = "reminders", path = "auras.reminder.consumablesInBags", parent = "br.consumables",
     disabled = function() return not ConsumablesOn() end }
 -- Upkeep: one dropdown of toggles over auras.reminder.<key>
@@ -115,6 +113,10 @@ Row{ key = "br.upkeepPick", kind = "dropdown", tab = "reminders", toggles = UPKE
         local d = ns.defaults and ns.defaults.profile and ns.defaults.profile.auras and ns.defaults.profile.auras.reminder or {}
         return UpkeepValue(function(key) return d[key] end)
     end }
+-- Low Supplies Below: how few of a reagent shows the icon (Automatic: each reagent's own count); ammo keeps 200
+Row{ key = "br.supplyMin", kind = "choice", tab = "reminders", path = "auras.reminder.supplyMin",
+    choices = { { 0, L["Automatic"] }, { 1, "1" }, { 5, "5" }, { 10, "10" }, { 20, "20" }, { 40, "40" }, { 60, "60" } },
+    disabled = function() return S:GetPath("auras.reminder.supplies") ~= true end }
 -- Your Own: add a custom reminder, remove this class's, bring back the hidden ones
 -- (leads Your Own; it is the way in while the lists under it are empty)
 Row{ key = "br.custom", kind = "button", center = true, tab = "reminders", lead = true,
@@ -152,7 +154,44 @@ ListRow("br.hidden", "HiddenChoices", "HiddenTokens", "HiddenValue", "SetHidden"
 -- (Venu: "15 seconds before Battle Shout runs out") seconds too, as fractions of a minute
 local BEFORE = { { 0, L["Only When Missing"] }, { 0.25, "15 s" }, { 0.5, "30 s" }, { 0.75, "45 s" }, { 1, "1 min" }, { 2, "2 min" }, { 3, "3 min" }, { 5, "5 min" }, { 10, "10 min" } }
 Row{ key = "br.before", kind = "choice", tab = "when", path = "auras.reminder.before", choices = BEFORE }
--- Where: four kinds, the same four choices, in two columns
+-- In Combat: the kinds that still show in a fight (BR.CombatUpdate)
+Row{ key = "br.inCombat", kind = "dropdown", tab = "when", path = "auras.reminder.inCombat",
+    choices = { "none", { divider = true }, "self", "weapon", "pet" },
+    toggles = { exclusive = { "none" }, tokens = { "self", "weapon", "pet" }, empty = "none" } }
+-- Where: first what holds the whole row back (Group Size, Hide: full rows), then the four kinds, the
+-- same four choices, in two columns. Group Size and Hide were the Edit Mode Fading's Visibility and
+-- Hide; the saved switches are the same (showSolo / showParty / showRaid shown unless false,
+-- hideRested / hideMounted).
+local GROUP_SIZES = { { "solo", "showSolo" }, { "party", "showParty" }, { "raid", "showRaid" } }
+local GROUP_SPEC = { exclusive = {}, tokens = { "solo", "party", "raid" }, empty = "none" }
+local function GroupSizeValue(read)
+    local on = {}
+    for _, g in ipairs(GROUP_SIZES) do if read("auras.reminder." .. g[2]) ~= false then on[#on + 1] = g[1] end end
+    return #on > 0 and table.concat(on, ",") or "none"
+end
+Row{ key = "br.groupSize", kind = "dropdown", tab = "when", toggles = GROUP_SPEC,
+    choices = { "solo", "party", "raid" },
+    get = function() return GroupSizeValue(function(p) return S:GetPath(p) end) end,
+    set = function(value)
+        local on = ns.Conditions.Set(value, GROUP_SPEC)
+        for _, g in ipairs(GROUP_SIZES) do S:SetPath("auras.reminder." .. g[2], on[g[1]] and true or false) end
+    end,
+    resetValue = function() return GroupSizeValue(function(p) return S:DefaultPath(p) end) end }
+local HIDES = { { "rested", "hideRested" }, { "mounted", "hideMounted" } }
+local HIDE_SPEC = { exclusive = { "none" }, tokens = { "rested", "mounted" }, empty = "none" }
+local function HideValue(read)
+    local on = {}
+    for _, h in ipairs(HIDES) do if read("auras.reminder." .. h[2]) then on[#on + 1] = h[1] end end
+    return #on > 0 and table.concat(on, ",") or "none"
+end
+Row{ key = "br.hideWhere", kind = "dropdown", tab = "when", toggles = HIDE_SPEC,
+    choices = { "none", { divider = true }, "rested", "mounted" },
+    get = function() return HideValue(function(p) return S:GetPath(p) end) end,
+    set = function(value)
+        local on = ns.Conditions.Set(value, HIDE_SPEC)
+        for _, h in ipairs(HIDES) do S:SetPath("auras.reminder." .. h[2], on[h[1]] and true or false) end
+    end,
+    resetValue = function() return HideValue(function(p) return S:DefaultPath(p) end) end }
 local WHERE = { "always", "instance", "raid", "mouseover" }
 Row{ key = "br.classScope", kind = "choice", half = true, tab = "when", path = "auras.reminder.classScope", choices = WHERE }
 Row{ key = "br.weaponScope", kind = "choice", half = true, tab = "when", path = "auras.reminder.weaponScope", choices = WHERE }
@@ -192,16 +231,16 @@ Row{ key = "br.hideRoles", kind = "dropdown", tab = "reminders",
     resetValue = function() return "none" end }
 
 -- NOTIFICATIONS -------------------------------
-Row{ key = "br.sound", kind = "choice", tab = "when", path = "auras.reminder.sound", choices = { "off", "raidwarning", "alarm", "whisper" },
+Row{ key = "br.sound", kind = "choice", tab = "when", path = "auras.reminder.sound", choices = S.SoundChoices and S.SoundChoices({ "off", "raidwarning", "alarm", "whisper" }) or { "off", "raidwarning", "alarm", "whisper" },
     soundPreview = function(v) S:PlayAlertSound(v) end,
     apply = function() Refresh(); if BR() and BR().PlayAlert then BR().PlayAlert(true) end end }
 Row{ key = "br.readyCheck", tab = "when", path = "auras.reminder.readyCheck" }
 
--- TOOLTIPS (veljavex 11-29: the tooltip covered the action bars mid-fight). The Tooltips page's
+-- TOOLTIPS (so the tooltip needn't cover the action bars mid-fight). The Tooltips page's
 -- wording and order; Shift still shows a hidden one.
 Row{ key = "br.tooltip", kind = "choice", tab = "when", path = "auras.reminder.tooltip", choices = { "never", "always", "combat" } }
 
--- FONTS (back from Edit Mode): the counts and the time left on each icon
+-- FONTS: the counts and the time left on each icon
 local function FontsApply() if BR() and BR().Refresh then BR():Refresh() end end
 local function ReminderFont(key, name)
     return {

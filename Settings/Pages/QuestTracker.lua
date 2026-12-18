@@ -60,6 +60,11 @@ S:Row{
         S:SetPath("objectivetracker.sortByDistance", mode == "distance")
     end,
 }
+-- Quest Complete Sound: the shared alert list (Chat page), Off first; picking one plays it
+-- (ObjectiveTracker.lua OT.CompleteSound)
+S:Row{ key = "qt.completeSound", kind = "choice", path = "objectivetracker.completeSound", choices = S.ALERT_SOUND_CHOICES,
+    tab = "behaviour", section = "qt.quests",
+    soundPreview = function(v) S:PlayAlertSound(v) end, apply = function(v) S:PlayAlertSound(v) end }
 
 -- invert: a Show switch over a saved "hide" value (Show Quest Level)
 local function Display(key, path, invert, disabled)
@@ -74,8 +79,8 @@ Display("hideLevel", "hideLevel", true)
 Display("colorNames", "colorNames")
 Display("tags", "showTags")
 Display("recipes", "showRecipes")
--- Header Buttons: the header's filter, sort and the "!" / "?" for Quality of Life's Auto
--- Accept / Auto Turn-In Quests, each its own saved switch; above Quest Buttons. Filter unticked shows
+-- Header Buttons: the header's filter, sort and the "!" / "?" for Auto Accept / Auto Turn-In
+-- Quests (Behaviour > Quests), each its own saved switch; above Quest Buttons. Filter unticked shows
 -- every quest again (no button left to switch Zone off).
 -- (Auto Accept and Auto Turn-In each their own; both start from the old shared autoButtons)
 local HEADER_BUTTONS = { { "filter", "headerFilter" }, { "sort", "headerSort" }, { "accept", "autoAcceptButton" }, { "turnin", "autoTurnInButton" } }
@@ -99,10 +104,6 @@ S:Row{ key = "qt.headerButtons", kind = "dropdown", section = "qt.frame",   -- (
     end,
     resetValue = function() return "filter,sort" end,
     apply = Refresh }
--- those two switches changed on the Quality of Life page: the header buttons follow
-S:On("RowChanged", function(row)
-    if row and (row.key == "qol.autoAcceptQuests" or row.key == "qol.autoTurnInQuests") then Refresh() end
-end)
 -- Quest Buttons: the buttons before each title, as many as you like; each its own saved switch
 local QUEST_BUTTONS = { { "icon", "questIcons" }, { "focus", "focusButtons" }, { "voice", "playButtons" } }
 S:Row{ key = "qt.questButtons", kind = "dropdown", section = "qt.display",
@@ -136,8 +137,15 @@ Quests("focusedFirst", "focusedFirst")
 S:Row{ key = "qt.untracked", path = "objectivetracker.showUntracked", apply = Refresh, section = "qt.quests", half = true, tab = "behaviour" }
 Quests("hideFinished", "hideFinished", true)   -- Show Completed Objectives
 Quests("collapseCompleted", "collapseCompleted")
--- (Archy) a newly accepted quest gives the focus back
+-- a newly accepted quest gives the focus back
 Quests("keepFocus", "keepFocus")
+-- last, the quest helpers (Tweaks.lua 13b; saved with Quality of Life's, where they were): they run with
+-- the tracker on, whatever Quality of Life's switch says. The header's "!" and "?" follow
+for _, key in ipairs({ "autoAcceptQuests", "autoTurnInQuests", "questLevelWindow", "questLevelNpc" }) do
+    S:Row{ key = "qt." .. key, path = "tweaks." .. key, section = "qt.quests", half = true, tab = "behaviour",
+        -- (picked here, so Tweaks:ShouldLoad keeps it: after a profile reset without a reload too)
+        apply = function() S:SetPath("tweaks.questsMoved", true) Refresh() end }
+end
 -- Minimize: one switch sets every instance type
 local INSTANCES = { "dungeon", "raid", "pvp", "arena" }
 S:Row{
@@ -175,7 +183,7 @@ S:Row{
 local trackerKey = S:BindingAccessors("FLAREUI_TRACKER")
 S:Row{ key = "qt.minimizeKey", kind = "keybind", get = trackerKey.get, set = trackerKey.set, section = "qt.minimizeIn", tab = "behaviour" }
 
--- FONTS (back from Edit Mode)
+-- FONTS
 S:FontRows{ module = "qt", tab = "fonts", section = "qt.fonts", apply = Refresh, fonts = {
     { key = "header", path = "objectivetracker.headerFont" },
     { key = "titles", path = "objectivetracker.titleFont" },

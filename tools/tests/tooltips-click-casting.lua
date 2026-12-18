@@ -13,6 +13,7 @@ env.UnitExists = function(unit) return unit == "party1" end
 env.UnitName = function() return "Frost" end
 env.UnitClass = function() return "Priest", "PRIEST" end
 env.UnitIsPlayer = function() return true end
+env.GetGuildInfo = function() return nil end
 env.UnitIsUnit = function() return false end
 env.UnitReaction = function() return 5 end
 env.UnitClassification = function() return "normal" end

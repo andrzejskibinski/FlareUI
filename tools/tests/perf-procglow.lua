@@ -1,4 +1,4 @@
--- Buff proc expiry timers (#185: the whole ProcGlow module, driven by its events).
+-- Buff proc expiry timers (: the whole ProcGlow module, driven by its events).
 -- Only the nearest readable expiry holds a timer: a buff refresh replaces it, its firing chains to the
 -- next one, a spent or endless buff leaves none, and switching off cancels it.
 local F = dofile("tools/tests/fixtures/doesitdie-frames.lua")
@@ -142,6 +142,24 @@ advance(0)
 made, live = expiries()
 assert(shown(1) and made == 3 and #live == 0, "an endless buff needs no timer")
 
+-- (12-17) a button out of sight is skipped; its bar showing again asks for one pass that lights it
+do
+    ns.ActionBars = { Dormant = function(button) return button.away == true end }
+    auras[400669] = nil
+    send("UNIT_AURA", "player")
+    advance(0)
+    assert(not shown(1))
+    buttons[1].away = true
+    auras[400669] = { expirationTime = 0 }
+    send("UNIT_AURA", "player")
+    advance(0)
+    assert(not shown(1), "a hidden button isn't painted")
+    buttons[1].away = nil
+    ns.ProcGlow.ShownAgain()
+    advance(0)
+    assert(shown(1), "shown again: lit in the next frame")
+    ns.ActionBars = nil
+end
 -- Switching off cancels a waiting timer.
 auras[400669] = { expirationTime = now + 10 }
 send("UNIT_AURA", "player")

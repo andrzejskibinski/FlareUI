@@ -1,4 +1,4 @@
--- (Malkkav 11-27, after .t0m03) Aura timers as Blizzard's: the buff frame keeps s, m, h; unit frames show
+-- Aura timers as Blizzard's: the buff frame keeps s, m, h; unit frames show
 -- seconds as a bare number; nameplates show bare seconds and nothing on an aura longer than a minute.
 
 local rules, curves = {}, {}
@@ -26,6 +26,9 @@ local ui, ns = dofile("tools/tests/fixtures/core.lua")(nil, function(env)
         return c
     end }
     env.CreateColor = function(r, g, b, a) return { r = r, g = g, b = b, a = a } end
+    env.C_DurationUtil = { CreateDurationTextBinding = function()
+        return { SetUpdateInterval = function(self, seconds) self.interval = seconds end }
+    end }
 end)
 
 -- times Lua can read (samples, weapon enchants)
@@ -47,6 +50,11 @@ local function Bind(colour, kind)
     return got, text
 end
 local buffs = Bind(false)
+-- (12-17) every timer text updates every 0.1 s, from a template the button copies, not every frame
+for _, kind in ipairs({ "buffs", "unit", "plate" }) do
+    local opts = Bind(false, kind ~= "buffs" and kind or nil)
+    assert(opts.binding and opts.binding.interval == 0.1, "a 0.1 s template: " .. kind)
+end
 assert(buffs.textFormatter:FormatNumber(30) == "30s" and not buffs.textColor)
 local unit = Bind(false, "unit")
 assert(unit.textFormatter:FormatNumber(30) == "30" and unit.textFormatter:FormatNumber(300) == "5m")
@@ -65,7 +73,7 @@ assert(plateColour.textFormatter:FormatNumber(3) == "|cffff4033" .. "3|r", "red 
 assert(plateColour.textFormatter:FormatNumber(7) == "|cffffd100" .. "7|r", "yellow under 10")
 assert(plateColour.textFormatter:FormatNumber(30) == "30", "white above")
 
--- (johnivve 11-30) a time Lua can't read, in a kind's style (the totem timer in a fight)
+-- a time Lua can't read, in a kind's style (the totem timer in a fight)
 assert(ns.FormatSecretTime(300, "unit") == "5m" and ns.FormatSecretTime(30, "unit") == "30")
 
 print("PASS: aura timer styles (buff frame, unit frames, nameplates)")

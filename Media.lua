@@ -23,6 +23,8 @@ local ASSETS = {
     statusbar = {
         ["FlareUI Flat"]    = "Bars/FlareUI-Flat.tga",
         ["FlareUI Striped"] = "Bars/FlareUI-Striped.tga",
+        -- Shield: bold diagonal stripes, the absorbs' default (Striped's fine ones were hard to see on a shield)
+        ["FlareUI Shield"]  = "Bars/FlareUI-Shield.tga",
         ["FlareUI Dark"]    = "Bars/FlareUI-Forever.tga",
         ["FlareUI Light"]   = "Bars/FlareUI-Forever-Bright.tga",
         -- (their old names: still registered so other addons and old saves find them; never
@@ -76,7 +78,7 @@ for mediaType, entries in pairs(ASSETS) do
 end
 
 -- Friz Quadrata TT (Crisp): Blizzard's Russian copy of Friz Quadrata, which draws
--- sharper; players asked for it as a pick of its own.
+-- sharper, as a pick of its own.
 -- It lacks a few symbols (the middle dot "·" shows as a box): the Font row's tip says so.
 do
     local CRISP = "Fonts\\FRIZQT___CYR.TTF"

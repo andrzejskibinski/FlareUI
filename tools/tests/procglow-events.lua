@@ -6,11 +6,13 @@ local names = {
     [30455] = "Ice Lance", [400669] = "Fingers of Frost",
     [5143] = "Arcane Missiles", [400588] = "Missile Barrage",
     [17364] = "Stormstrike",
+    [403] = "Lightning Bolt", [408505] = "Maelstrom Weapon",
+    [11366] = "Pyroblast", [133] = "Fireball",
 }
 
 local function setup(class, slots)
     local now, timers, events = 0, {}
-    local facts = { auras = {}, locked = false, flagged = {}, cooldowns = {}, usable = {}, reads = {} }
+    local facts = { auras = {}, locked = false, flagged = {}, cooldowns = {}, usable = {}, short = {}, reads = {}, spellInfo = {}, spellCost = {} }
     local buttons = {}
     local env = setmetatable({}, { __index = _G })
     env._G = env
@@ -52,8 +54,10 @@ local function setup(class, slots)
     env.C_Spell = {
         GetSpellName = function(id) return names[id] end,
         GetSpellCooldown = function(id) return facts.cooldowns[id] end,
+        GetSpellInfo = function(query) return facts.spellInfo[query] end,
+        GetSpellPowerCost = function(query) return facts.spellCost[query] end,
     }
-    env.C_ActionBar = { IsUsableAction = function(slot) return facts.usable[slot] end }
+    env.C_ActionBar = { IsUsableAction = function(slot) return facts.usable[slot], facts.short[slot] end }
     env.C_Secrets = { ShouldAurasBeSecret = function() return facts.locked end }
     env.C_SpellActivationOverlay = { IsSpellOverlayed = function(id) return facts.flagged[id] or false end }
     env.C_UnitAuras = {
@@ -114,7 +118,7 @@ local function setup(class, slots)
         return glow and glow:IsShown() or false
     end
     return {
-        facts = facts, env = env, buttons = buttons, enable = enable, advance = advance,
+        facts = facts, env = env, buttons = buttons, enable = enable, advance = advance, ns = ns,
         send = send, shown = shown, registered = function(key) return F.state[events].events[key] end,
         tickers = function()
             local n = 0
@@ -127,10 +131,14 @@ end
 local function revenge()
     local kind = { { "spell", 6573 }, { "macro", 6573, "spell" }, { "item", 42 } }
     local t = setup("WARRIOR", kind)
+    -- each glow that lights asks for Rumble on Procs (GamepadMode.lua throttles it)
+    local rumbles = 0
+    t.ns.ProcRumble = function() rumbles = rumbles + 1 end
     t.facts.usable[1], t.facts.usable[2] = true, true
     t.enable(true)
     assert(t.registered("UNIT_HEALTH")[1] == "target" and t.registered("UNIT_COMBAT")[1] == "player")
     assert(t.shown(1) and t.shown(2) and not t.shown(3) and not t.shown(4))
+    assert(rumbles == 2, "a lit glow asks for a rumble")
     local glow = t.buttons[1].FlareUI_ProcGlow
     assert(glow:GetWidth() == 56 and glow.ProcStartAnim.playing)
 
@@ -156,9 +164,11 @@ local function revenge()
     t.facts.usable[1] = SECRET
     local reads = t.facts.reads[2]
     kind[2] = { "macro", 42, "item" }
+    local before = rumbles
     for _ = 1, 8 do t.send("ACTIONBAR_UPDATE_USABLE") end
     t.advance(0.1)
     assert(t.shown(1) and t.facts.secretAlpha and glow.ProcLoop.playing)
+    assert(rumbles == before, "a secret usable may be dark: no rumble")
     assert(not t.shown(2) and t.facts.reads[2] == reads + 1, "macros refresh, including after a burst of usable events")
 
     -- A flag by spell name lights all ranks. Blizzard's own visible alert wins on its button.
@@ -180,8 +190,41 @@ local function revenge()
     t.send("ACTIONBAR_SLOT_CHANGED", 3)
     t.advance(0.1)
     assert(t.shown(3), "a slot change must evict its cached item")
+    -- a short window stays lit while only rage is short; out of the window it goes dark
+    t.facts.usable[3], t.facts.short[3] = false, true
+    t.send("ACTIONBAR_UPDATE_USABLE")
+    t.advance(0.1)
+    assert(t.shown(3), "Revenge short of rage stays lit")
+    t.facts.short[3] = false
+    t.send("ACTIONBAR_UPDATE_USABLE")
+    t.advance(0.1)
+    assert(not t.shown(3), "the window closed")
     t.enable(false)
     assert(not t.shown(3) and not t.registered("UNIT_COMBAT"))
+end
+
+-- Hot Streak: Pyroblast lights once it casts far faster than usual next to Fireball, as DaylightUI reads it
+local function hotStreak()
+    local t = setup("MAGE", { { "spell", 11366 } })
+    local info = t.facts.spellInfo
+    info.Pyroblast, info.Fireball = { castTime = 6000 }, { castTime = 3500 }
+    t.enable(true)
+    t.send("UNIT_AURA", "player")
+    t.advance(0.1)
+    assert(not t.shown(1), "usual speed: dark")
+    info.Pyroblast.castTime, info.Fireball.castTime = 4500, 2625   -- (haste speeds both)
+    t.send("UNIT_AURA", "player")
+    t.advance(0.1)
+    assert(not t.shown(1), "haste is no proc")
+    info.Pyroblast.castTime = 0
+    t.send("UNIT_AURA", "player")
+    t.advance(0.1)
+    assert(t.shown(1), "Hot Streak: instant Pyroblast lights")
+    info.Fireball.castTime = 0
+    t.send("UNIT_AURA", "player")
+    t.advance(0.1)
+    assert(not t.shown(1), "Presence of Mind makes everything instant: not Hot Streak")
+    t.enable(false)
 end
 
 local function mage()
@@ -193,7 +236,7 @@ local function mage()
     assert(t.shown(1) and t.shown(2) and not t.registered("UNIT_HEALTH"))
     t.advance(3.1)
     assert(not t.shown(1) and t.shown(2), "only the timed proc expires")
-    -- (perf 11-30) the Cooldown Manager safety read runs in a fight only
+    -- the Cooldown Manager safety read runs in a fight only
     local outside = t.tickers()
     t.send("PLAYER_REGEN_DISABLED")
     assert(t.tickers() == outside + 1, "a fight starts the safety read")
@@ -251,9 +294,15 @@ local function mage()
     assert(not t.shown(1), "readable auras take precedence over a lagging viewer")
     t.enable(false)
     assert(not t.registered("UNIT_AURA"))
+    -- the viewer hook outlives the option: switched off, it reads nothing
+    local reads = 0
+    t.env.GetCVarBool = function(key) reads = reads + 1 return key == "cooldownViewerEnabled" end
+    viewer:UpdateShownState()
+    t.advance(1)
+    assert(reads == 0 and t.tickers() == 0, "a viewer change while switched off reads nothing")
 end
 
--- (cellander 11-27) Improved Stormstrike: its cooldown ending early lights Stormstrike until it is cast again
+-- Improved Stormstrike: its cooldown ending early lights Stormstrike until it is cast again
 local function stormstrike()
     local t = setup("SHAMAN", { { "spell", 17364 } })
     t.enable(true)
@@ -277,7 +326,7 @@ local function stormstrike()
     cd[17364] = { isActive = false }                          -- runs out on its own at 7.6 s: no reset
     t.send("SPELL_UPDATE_COOLDOWN"); t.advance(0)
     assert(not t.shown(1), "a cooldown running out is not a reset")
-    -- (cellander 11-28) another spell's global cooldown, longer than the second left: no reset
+    -- another spell's global cooldown, longer than the second left: no reset
     cd[17364] = { isActive = true, isOnGCD = false }
     t.send("SPELL_UPDATE_COOLDOWN"); t.advance(7)
     cd[17364] = { isActive = true, isOnGCD = true }           -- Lightning Shield at 7 s: its 1.5 s global shows
@@ -292,7 +341,7 @@ local function stormstrike()
     assert(t.shown(1))
     t.advance(8.1)
     assert(not t.shown(1), "an unused reset fades after the cooldown length")
-    -- (cellander 11-29) no event when a cooldown ends: the poll sees it. A cast after an unseen end
+    -- no event when a cooldown ends: the poll sees it. A cast after an unseen end
     -- starts a new cooldown, and a reset early in it lights once the global cooldown ends, also unseen
     cd[17364] = { isActive = true, isOnGCD = false }          -- cast
     t.send("SPELL_UPDATE_COOLDOWN"); t.advance(8)
@@ -311,7 +360,247 @@ local function stormstrike()
     assert(not t.shown(1))
 end
 
+-- Maelstrom Weapon: only lights Lightning Bolt at 5 stacks (free and instant), not at 1-4 stacks
+local function maelstrom()
+    local t = setup("SHAMAN", { { "spell", 403 } })
+    local info, cost = t.facts.spellInfo, t.facts.spellCost
+    info["Lightning Bolt"] = { castTime = 2000 }
+    cost["Lightning Bolt"] = { { type = 0, cost = 200 } }
+    t.enable(true)
+
+    -- Out of combat: buff present, but Lightning Bolt still has a cast time / cost (1-4 stacks)
+    t.facts.auras[408505] = { expirationTime = 30 }
+    t.send("UNIT_AURA", "player")
+    t.advance(0)
+    assert(not t.shown(1), "Maelstrom Weapon below 5 stacks must not glow Lightning Bolt")
+
+    -- Out of combat expiry clears spellReady so entering combat before UNIT_AURA does not flash
+    t.facts.auras[408505] = { expirationTime = 2 }
+    info["Lightning Bolt"] = { castTime = 0 }
+    cost["Lightning Bolt"] = { { type = 0, cost = 0 } }
+    t.send("UNIT_AURA", "player")
+    t.advance(0)
+    assert(t.shown(1), "free and instant Lightning Bolt glows out of combat")
+    t.advance(2.1)
+    assert(not t.shown(1), "timed buff expires out of combat")
+    info["Lightning Bolt"] = { castTime = 2000 }
+    cost["Lightning Bolt"] = { { type = 0, cost = 200 } }
+    t.facts.locked = true
+    t.send("PLAYER_REGEN_DISABLED")
+    assert(not t.shown(1), "entering combat after expiry does not flash stale spellReady")
+    t.advance(0)
+
+    -- Combat WITHOUT Maelstrom Weapon tracked in Cooldown Manager still detects 5 stacks
+    info["Lightning Bolt"] = { castTime = 0 }
+    cost["Lightning Bolt"] = { { type = 0, cost = 0 } }
+    t.send("UNIT_AURA", "player")
+    t.advance(0)
+    assert(t.shown(1), "5 stacks in combat glows even without Cooldown Manager tracking")
+
+    -- Casting Lightning Bolt clears immediately without flickering back on if UNIT_AURA lags a frame
+    t.send("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 403)
+    t.advance(0)
+    assert(not t.shown(1), "casting Lightning Bolt stays dark even before UNIT_AURA strips the buff")
+
+    -- Return out of combat at 5 stacks and enter combat with CDM tracking
+    t.facts.locked = false
+    t.facts.auras[408505] = { expirationTime = 30 }
+    t.send("PLAYER_REGEN_ENABLED")
+    t.advance(0)
+    assert(t.shown(1), "5 stacks out of combat glows Lightning Bolt")
+
+    -- Entering combat at 5 stacks stays lit cleanly
+    local icon = { cooldownID = 99, isActive = true }
+    local viewer = F.frame("Frame")
+    function viewer:GetChildren() return icon end
+    function viewer:UpdateShownState() end
+    function t.env.hooksecurefunc(frame, method, callback)
+        local original = frame[method]
+        frame[method] = function(...) original(...); callback(...) end
+    end
+    t.env.BuffIconCooldownViewer = viewer
+    t.env.C_CooldownViewer = {
+        GetCooldownViewerCooldownInfo = function(id)
+            if id == 99 then return { spellID = 408505, linkedSpellIDs = {} } end
+        end,
+    }
+    t.facts.locked = true
+    t.send("PLAYER_REGEN_DISABLED")
+    t.advance(0)
+    assert(t.shown(1), "stays glowing into combat at 5 stacks")
+
+    -- Passing the stale pre-combat expiry time while refreshed in combat must not drop a live glow
+    t.advance(31)
+    assert(t.shown(1), "stale pre-combat expiry timer does not clear live in-combat spellReady")
+
+    -- If combat readiness becomes unreadable while an out-of-combat snapshot is still live, fail closed
+    info["Lightning Bolt"] = { castTime = SECRET }
+    t.send("UNIT_AURA", "player")
+    t.advance(0)
+    assert(not t.shown(1), "unknown combat readiness fails closed instead of reusing stale auraUntil")
+    info["Lightning Bolt"] = { castTime = 0 }
+    t.send("UNIT_AURA", "player")
+    t.advance(0)
+    assert(t.shown(1), "glow returns when combat readiness is readable again")
+
+    -- Casting Lightning Bolt spends the 5 stacks
+    info["Lightning Bolt"] = { castTime = 2000 }
+    cost["Lightning Bolt"] = { { type = 0, cost = 200 } }
+    icon.isActive = false
+    t.send("UNIT_SPELLCAST_SUCCEEDED", "player", "cast", 403)
+    t.advance(0)
+    assert(not t.shown(1), "casting Lightning Bolt puts the glow out")
+
+    -- In combat with 1-4 stacks: CDM icon is active, but Lightning Bolt still has a cast time
+    icon.isActive = true
+    info["Lightning Bolt"] = { castTime = 400 }
+    cost["Lightning Bolt"] = { { type = 0, cost = 40 } }
+    t.send("UNIT_AURA", "player")
+    t.advance(0)
+    assert(not t.shown(1), "active CDM icon at 4 stacks must not glow")
+
+    -- Nature's Swiftness (instant, still costs mana): must not trigger Maelstrom glow
+    info["Lightning Bolt"] = { castTime = 0 }
+    cost["Lightning Bolt"] = { { type = 0, cost = 40 } }
+    t.send("UNIT_AURA", "player")
+    t.advance(0)
+    assert(not t.shown(1), "instant with mana cost must not glow")
+
+    -- 5 stacks in combat: free and instant -> glows
+    cost["Lightning Bolt"] = { { type = 0, cost = 0 } }
+    t.send("UNIT_AURA", "player")
+    t.advance(0)
+    assert(t.shown(1), "5 stacks in combat (free and instant) glows Lightning Bolt")
+
+    -- Secret castTime, secret costs table, secret entry, secret cost, or nil costs: all fail closed
+    info["Lightning Bolt"] = { castTime = SECRET }
+    t.send("UNIT_AURA", "player")
+    t.advance(0)
+    assert(not t.shown(1), "secret castTime fails safely without glowing")
+    info["Lightning Bolt"] = { castTime = 0 }
+    cost["Lightning Bolt"] = { { type = 0, cost = SECRET } }
+    t.send("UNIT_AURA", "player")
+    t.advance(0)
+    assert(not t.shown(1), "secret cost fails safely without glowing")
+    cost["Lightning Bolt"] = { SECRET }
+    t.send("UNIT_AURA", "player")
+    t.advance(0)
+    assert(not t.shown(1), "secret cost entry fails closed without glowing")
+    cost["Lightning Bolt"] = SECRET
+    t.send("UNIT_AURA", "player")
+    t.advance(0)
+    assert(not t.shown(1), "secret costs table fails closed without glowing")
+    cost["Lightning Bolt"] = nil
+    t.send("UNIT_AURA", "player")
+    t.advance(0)
+    assert(not t.shown(1), "nil costs table fails closed without glowing")
+
+    -- Falls back to spellID when name lookup returns nil
+    info["Lightning Bolt"], cost["Lightning Bolt"] = nil, nil
+    info[403], cost[403] = { castTime = 0 }, { { type = 0, cost = 0 } }
+    t.send("UNIT_AURA", "player")
+    t.advance(0)
+    assert(t.shown(1), "falls back to spell ID when name lookup returns nil")
+
+    t.enable(false)
+    assert(not t.shown(1))
+end
+
+-- Proc Glow off with FlareUI's own action bars: their buttons have no glow of their own, so the game's
+-- flagged procs still glow (as Blizzard's buttons did); FlareUI's extras stay off
+local function gameOnly()
+    local t = setup("WARRIOR", { { "spell", 6573 }, { "spell", 133 } })
+    local active = true
+    t.ns.OwnBars = { Active = function() return active end }
+    -- built after the list was made: the list comes from the own bars' names
+    t.ns.ACTION_BAR_PREFIXES[1] = "OwnButton"
+    local own = {}
+    for slot = 1, 2 do
+        local button = F.frame("CheckButton")
+        button.action = slot
+        function button:GetSize() return self:GetWidth(), self:GetHeight() end
+        button:SetSize(40, 40)
+        own[slot], t.env["OwnButton" .. slot] = button, button
+    end
+    local function lit(button) return button.FlareUI_ProcGlow and button.FlareUI_ProcGlow:IsShown() or false end
+    t.ns.ProcGlow.Rescan()
+    t.advance(0)
+    assert(t.registered("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW") and not t.registered("ACTIONBAR_UPDATE_USABLE"),
+        "only the game's own glow events")
+    t.facts.usable[1] = true
+    t.send("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", 6572)
+    t.advance(0)
+    assert(lit(own[1]) and not lit(own[2]), "a flagged spell glows (every rank, by name)")
+    assert(not t.shown(1), "on the own bars' buttons, not Blizzard's hidden ones")
+    t.send("SPELL_ACTIVATION_OVERLAY_GLOW_HIDE", 6572)
+    t.advance(0)
+    assert(not lit(own[1]), "and goes out with the game's")
+    -- Blizzard's own bars back: Blizzard's buttons glow themselves, nothing of ours runs
+    t.send("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", 6572)
+    t.advance(0)
+    assert(lit(own[1]))
+    active = false
+    t.ns.ProcGlow:Refresh()
+    t.advance(0)
+    assert(not lit(own[1]) and not t.registered("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW"))
+end
+
+-- (12-12) a mouseover macro drawn again, the same spell in its slot: no pass over the buttons. The macro's spell
+-- changing still brings one.
+local function macroRedraw()
+    local kind = { { "spell", 6573 }, { "macro", 6573, "spell" } }
+    local t = setup("WARRIOR", kind)
+    t.enable(true)
+    local function reads()
+        local n = 0
+        for _, count in pairs(t.facts.reads) do n = n + count end
+        return n
+    end
+    t.send("ACTIONBAR_SLOT_CHANGED", 2)
+    t.advance(0.1)
+    local before = reads()
+    t.send("ACTIONBAR_SLOT_CHANGED", 2)
+    t.advance(0.1)
+    assert(reads() == before + 1, "only the redraw check reads the slot")
+    kind[2] = { "macro", 6572, "spell" }
+    t.send("ACTIONBAR_SLOT_CHANGED", 2)
+    t.advance(0.1)
+    assert(reads() > before + 2, "another spell under the macro: the buttons are read again")
+end
+
+-- (12-17 pass 2) V3: a new target matters only to classes with reaction abilities; V2: a pass with nothing to light
+-- and no glow up walks no button
+local function quietPasses()
+    local t = setup("MAGE", { { "spell", 133 }, { "spell", 133 } })
+    t.enable(true)
+    assert(not t.registered("PLAYER_TARGET_CHANGED"), "a mage: no target event")
+    local w = setup("WARRIOR", { { "spell", 6573 } })
+    w.enable(true)
+    assert(w.registered("PLAYER_TARGET_CHANGED"), "a warrior (Revenge): the target event")
+    -- nothing flagged and no glow up: the pass walks no button
+    local walked = 0
+    t.ns.ActionBars = { Dormant = function() walked = walked + 1 return false end }
+    t.advance(1)
+    t.send("UNIT_AURA", "player")
+    t.send("SPELL_ACTIVATION_OVERLAY_GLOW_HIDE", 133)
+    t.advance(0.2)
+    assert(walked == 0, "nothing to light, nothing lit: no walk")
+    -- a glow up, the flag gone: the walk still puts it out
+    t.send("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", 133)
+    t.advance(0)
+    assert(t.shown(1) and t.ns.ProcGlow.lit[t.buttons[1]], "lit and known")
+    t.send("SPELL_ACTIVATION_OVERLAY_GLOW_HIDE", 133)
+    t.advance(0)
+    assert(not t.shown(1) and next(t.ns.ProcGlow.lit) == nil, "out, and forgotten")
+    t.enable(false)
+end
+
+quietPasses()
 revenge()
+gameOnly()
 mage()
+hotStreak()
 stormstrike()
+maelstrom()
+macroRedraw()
 print("PASS: reactive action glows, cooldowns, buff expiry and combat Cooldown Manager tracking")

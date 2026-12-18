@@ -23,40 +23,68 @@ S:Module{
 
 
 -- GAMEPLAY ---------------------------------------
--- three sections, in pairs: Quests & NPCs, Map & Mail, Convenience; a section shows where its first row registers, so keep this order
-S:Row{ key = "qol.autoAcceptQuests", half = true, tab = "gameplay", path = "tweaks.autoAcceptQuests" }
-S:Row{ key = "qol.autoTurnInQuests", half = true, tab = "gameplay", path = "tweaks.autoTurnInQuests" }
--- the lone banker / vendor / trainer option, and room for loot when the bags are full
-S:Row{ key = "qol.skipGossip", half = true, tab = "gameplay", path = "tweaks.skipGossip" }
-S:Row{ key = "qol.trainAll", half = true, tab = "gameplay", path = "tweaks.trainAll", apply = Refresh }
--- Map & Mail (back from Interface), above Convenience
-S:Row{ key = "qol.way", half = true, tab = "gameplay", section = "qol.mapMail", path = "tweaks.way", reload = true, disabled = WayTaken }
-S:Row{ key = "qol.mapFade", half = true, tab = "gameplay", section = "qol.mapMail", path = "tweaks.mapFade", apply = Refresh }
-S:Row{ key = "qol.mailBook", half = true, tab = "gameplay", section = "qol.mapMail", path = "tweaks.mailBook", apply = Refresh }
-S:Row{ key = "qol.zoneLevels", half = true, tab = "gameplay", section = "qol.mapMail", path = "tweaks.zoneLevels" }
--- the flight list (PR #154, parchinskiy)
-S:Row{ key = "qol.flightDestinations", half = true, tab = "gameplay", section = "qol.mapMail", path = "tweaks.flightDestinations",
-    apply = function() if ns.FlightDestinations then ns.FlightDestinations:Refresh() end end }
--- Open Flight Map at Once last, beside the flight list
-S:Row{ key = "qol.taxiMap", half = true, tab = "gameplay", section = "qol.mapMail", path = "tweaks.taxiMap" }
--- Convenience, in pairs: casting and alert sounds, fishing, then accepting for you. Nameplate
+-- three sections, in pairs: Convenience, Map & Mail, Combat; a section shows where its first row registers, so keep this order
+-- (Auto Accept and Auto Turn-In Quests are on the Quest Tracker page)
+-- Convenience, in pairs: casting and alert sounds, fishing, the movers, NPCs, then accepting for you. Nameplate
 -- Combo Points stays last: it shows alone, only with the Nameplates module off
 S:Row{ key = "qol.keyDown", half = true, tab = "gameplay", section = "qol.other", path = "tweaks.keyDown", apply = Refresh }
 S:Row{ key = "qol.alerts", half = true, tab = "gameplay", section = "qol.other", path = "tweaks.alertSounds" }
 S:Row{ key = "qol.fishCast", half = true, tab = "gameplay", section = "qol.other", path = "tweaks.fishCast", apply = Refresh }
 S:Row{ key = "qol.fishSound", half = true, tab = "gameplay", section = "qol.other", path = "tweaks.fishSound", apply = Refresh }
+-- the Edit Mode movers for Blizzard's loot rolls, toasts and battleground objectives
+-- (Movers.lua), on by default as before; each can be turned off
+S:Row{ key = "qol.moveLootToasts", half = true, tab = "gameplay", section = "qol.other", path = "tweaks.moveLootToasts", reload = true }
+S:Row{ key = "qol.moveObjectives", half = true, tab = "gameplay", section = "qol.other", path = "tweaks.moveObjectives", reload = true }
+-- NPCs: the lone banker / vendor / trainer option, and learning everything at once
+S:Row{ key = "qol.skipGossip", half = true, tab = "gameplay", section = "qol.other", path = "tweaks.skipGossip" }
+S:Row{ key = "qol.trainAll", half = true, tab = "gameplay", section = "qol.other", path = "tweaks.trainAll", apply = Refresh }
+-- accepting for you at the bottom
 S:Row{ key = "qol.acceptRes", half = true, tab = "gameplay", section = "qol.other", path = "tweaks.acceptRes" }
 S:Row{ key = "qol.acceptSummon", half = true, tab = "gameplay", section = "qol.other", path = "tweaks.acceptSummon" }
+-- each worn item's enchant beside its slot on the character sheet (CharacterEnchants.lua). A toggle
+-- dropdown: Off alone, then Show Enchants and Show Missing ticked together or apart; saved as "off" or the
+-- ticked tokens ("show,missing"). It sorts first in the section, over the switch pairs
+local ENCHANT_SPEC = { exclusive = { "off" }, tokens = { "show", "missing" }, empty = "off" }
+S:Row{ key = "qol.charEnchants", kind = "dropdown", tab = "gameplay", section = "qol.other",
+    toggles = ENCHANT_SPEC, choices = { "off", { divider = true }, "show", "missing" },
+    get = function() return S:GetPath("tweaks.charEnchants") or "off" end,
+    set = function(value)
+        local on, picked = ns.Conditions.Set(value, ENCHANT_SPEC), {}
+        for _, token in ipairs(ENCHANT_SPEC.tokens) do if on[token] then picked[#picked + 1] = token end end
+        S:SetPath("tweaks.charEnchants", #picked > 0 and table.concat(picked, ",") or "off")
+    end,
+    resetValue = function() return S:DefaultPath("tweaks.charEnchants") or "off" end,
+    apply = function() if ns.CharacterEnchants then ns.CharacterEnchants.Update() end end }
 -- the one exception to "nameplates only on the Nameplates page": combo points under Blizzard's plates,
 -- for those who keep the module off. Gone while it's on: it has its own (np.comboPoints).
 S:Row{ key = "qol.plateCombo", half = true, tab = "gameplay", section = "qol.other", path = "tweaks.plateCombo",
     apply = function() if ns.Nameplates and ns.Nameplates.ApplyCombo then ns.Nameplates.ApplyCombo() end end,
     hidden = function() return S:GetPath("nameplates.enabled") and true or false end,
     disabled = function() return ns.Nameplates and ns.Nameplates.OtherAddon and ns.Nameplates.OtherAddon() and true or false end }
--- (Nameplate Combo Points is gone: Blizzard's plates always show them, NameplateExtras.lua)
+-- beside it, with the same rule: Blizzard's level box hidden, the level before the name
+-- (NameplateExtras.lua 3c). On applies at once; off brings the box back, the bar's width at Blizzard's next
+-- layout of a plate, so switching off asks for a reload
+S:Row{ key = "qol.plateLevel", half = true, tab = "gameplay", section = "qol.other", path = "tweaks.plateLevel",
+    apply = function(on)
+        if ns.Nameplates and ns.Nameplates.ApplyLevelBox then ns.Nameplates.ApplyLevelBox() end
+        S:TrackReload("qol.plateLevel", not on, false)
+    end,
+    hidden = function() return S:GetPath("nameplates.enabled") and true or false end,
+    disabled = function() return ns.Nameplates and ns.Nameplates.OtherAddon and ns.Nameplates.OtherAddon() and true or false end }
+-- Map & Mail
+S:Row{ key = "qol.way", half = true, tab = "gameplay", section = "qol.mapMail", path = "tweaks.way", reload = true, disabled = WayTaken }
+S:Row{ key = "qol.mapFade", half = true, tab = "gameplay", section = "qol.mapMail", path = "tweaks.mapFade", apply = Refresh }
+S:Row{ key = "qol.mailBook", half = true, tab = "gameplay", section = "qol.mapMail", path = "tweaks.mailBook", apply = Refresh }
+S:Row{ key = "qol.zoneLevels", half = true, tab = "gameplay", section = "qol.mapMail", path = "tweaks.zoneLevels" }
+-- the flight list (by parchinskiy)
+S:Row{ key = "qol.flightDestinations", half = true, tab = "gameplay", section = "qol.mapMail", path = "tweaks.flightDestinations",
+    apply = function() if ns.FlightDestinations then ns.FlightDestinations:Refresh() end end }
+-- Open Flight Map at Once last, beside the flight list
+S:Row{ key = "qol.taxiMap", half = true, tab = "gameplay", section = "qol.mapMail", path = "tweaks.taxiMap" }
+-- Combat: Scrolling Combat Text (ScrollingText.lua); where it goes and its sizes are in Edit Mode
+S:Row{ key = "qol.scrollingText", tab = "gameplay", section = "qol.combat", path = "tweaks.scrollingText", reload = true }
 -- EXTRAS (tab key "interface"): Hide Clutter, then Camera and Controller
--- the raid manager, which works with Quality of Life off (ignoreModule). (The gryphons left Quality of
--- Life in 7.1.8: Blizzard's own Edit Mode option hides them.)
+-- the raid manager, which works with Quality of Life off (ignoreModule).
 local function BarsRefresh()
     if ns.Visibility and ns.Visibility.Refresh then ns.Visibility:Refresh() end
 end
@@ -88,11 +116,15 @@ for n = 10, 26 do ZOOM_CHOICES[#ZOOM_CHOICES + 1] = { n / 10, ("%.1f"):format(n 
 for n = 5, 50, 5 do SPEED_CHOICES[#SPEED_CHOICES + 1] = { n, tostring(n) } end
 CameraSlider("qol.cameraMaxZoom", "tweaks.cameraMaxZoom", "cameraDistanceMaxZoomFactor", ZOOM_CHOICES)
 CameraSlider("qol.cameraZoomSpeed", "tweaks.cameraZoomSpeed", "cameraZoomSpeed", SPEED_CHOICES)
--- FONTS: Zone Text (the bag and loot feed fonts went with Bags & Looting)
+-- FONTS: Zone Text and Scrolling Combat Text (the bag and loot feed fonts went with Bags & Looting)
 S:FontRows{ module = "qol", tab = "fonts", section = "qol.fonts", fonts = {
     { key = "zoneText", path = "tweaks.zoneTextFont", faceOnly = true },
+    -- no size here: each box has its own, in Edit Mode
+    { key = "scrollingText", path = "tweaks.scrollingTextFont", optional = true, noSize = true,
+      disabled = function() return not S:GetPath("tweaks.scrollingText") end },
 }, apply = function()
     if ns.ZoneText then ns.ZoneText:Apply() end
+    if ns.ScrollingText then ns.ScrollingText:ApplyFont() end
 end }
 
 -- Controller: the Gamepad mode prompt and rumble (GamepadMode.lua)
@@ -101,21 +133,22 @@ S:Row{ key = "qol.gamepadPrompt", half = true, tab = "interface", path = "tweaks
 -- greyed while FlareUI's tracker is off, since then Blizzard's shows anyway
 S:Row{ key = "qol.padTracker", half = true, tab = "interface", path = "objectivetracker.padBlizzard", reload = true,
     disabled = function() return not S:GetPath("objectivetracker.enabled") end }
--- Rumble: Rumble on Alerts and Rumble on Procs as toggles (Gamepad Mode Prompt | Force Blizzard Tracker
+-- Rumble: Alerts, Procs, Loss of Control and Whispers as toggles (Gamepad Mode Prompt | Force Blizzard Tracker
 -- stay the pair above)
-local RUMBLE = { { "alerts", "rumbleAlerts" }, { "procs", "rumbleProcs" } }
-local RUMBLE_SPEC = { exclusive = { "none" }, tokens = { "alerts", "procs" }, empty = "none" }
+local RUMBLE = { { "alerts", "rumbleAlerts" }, { "procs", "rumbleProcs" }, { "control", "rumbleControl" }, { "whispers", "rumbleWhispers" } }
+local RUMBLE_SPEC = { exclusive = { "none" }, tokens = { "alerts", "procs", "control", "whispers" }, empty = "none" }
 local function RumbleValue(read)
     local on = {}
     for _, r in ipairs(RUMBLE) do if read("tweaks." .. r[2]) then on[#on + 1] = r[1] end end
     return #on > 0 and table.concat(on, ",") or "none"
 end
 S:Row{ key = "qol.rumble", kind = "dropdown", tab = "interface", section = "qol.controller", toggles = RUMBLE_SPEC,
-    choices = { "none", { divider = true }, "alerts", "procs" },
+    choices = { "none", { divider = true }, "alerts", "procs", "control", "whispers" },
     get = function() return RumbleValue(function(path) return S:GetPath(path) end) end,
     set = function(v)
         local on = ns.Conditions.Set(v, RUMBLE_SPEC)
         for _, r in ipairs(RUMBLE) do S:SetPath("tweaks." .. r[2], on[r[1]] and true or false) end
     end,
+    apply = function() if ns.ProcCost then ns.ProcCost.Refresh() end end,
     resetValue = function() return RumbleValue(function(path) return S:DefaultPath(path) end) end }
 

@@ -15,7 +15,7 @@ env.Enum = { AddOnProfilerMetric = {} }
 local metrics = env.Enum.AddOnProfilerMetric
 for _, name in ipairs({
     "CountTimeOver1Ms", "CountTimeOver5Ms", "CountTimeOver10Ms", "CountTimeOver50Ms", "CountTimeOver100Ms",
-    "RecentAverageTime", "SessionAverageTime", "PeakTime", "EncounterAverageTime",
+    "CountTimeOver500Ms", "CountTimeOver1000Ms", "RecentAverageTime", "SessionAverageTime", "PeakTime", "EncounterAverageTime",
 }) do
     metrics[name] = name
 end
@@ -50,6 +50,12 @@ assert(messages[#messages]:find("isn't available", 1, true))
 enabled = true
 perf.Command("report")
 assert(messages[#messages]:find("No recordings", 1, true))
+-- the snapshot: the share the AddOns list shows (1 ms of a 9 ms game whose addons take 3: 1 / 7)
+perf.Command()
+local snapshot = table.concat(messages, "\n", #messages - 3)
+assert(snapshot:find("14.3% in the AddOns list, 33% of all addons", 1, true), snapshot)
+assert(snapshot:find("(loading screens included)", 1, true))
+assert(math.abs(perf.ListShare(1, 3, 9) - 100 / 7) < 1e-9 and perf.ListShare(0, 0, 0) == 0)
 perf.Command("start   Deadmines")
 local ticker = ui.timers[#ui.timers]
 perf.Command("start ignored")
@@ -66,11 +72,14 @@ perf.Command("stop")
 local run = ns.db.global.perfRuns[1]
 assert(ticker.cancelled and run.seconds == 5 and run.label == "Deadmines")
 assert(run.calm.addon == 1 and run.combat.addon == 3 and run.combat.fpsMin == 36 and run.group == 5)
+assert(#run.spikes == 7 and run.spikes[7] == 5, "the 500 and 1000 ms counters too")
 assert(run.spikes[1] == 5 and run.newPeak == 6 and run.modules == "On" and run.memEnd == nil)
 assert(run.encounters[1].name == "Mr. Smite")
 perf.Command("report")
 local report = env.FlareUI_PerfReport
 assert(report:IsShown() and report.box:HasFocus())
+assert(report.text:find("frames over 1/5/10/50/100/500/1000 ms: 5/5/5/5/5/5/5", 1, true))
+assert(report.text:find("highest 60-frame average", 1, true))
 assert(report.text:find("encounter Mr. Smite", 1, true) and report.text:find("1.0 MB -> in combat", 1, true))
 report.box:SetText("Edited locally")
 report.box:RunScript("OnTextChanged", true)
@@ -138,7 +147,7 @@ ns.TaintWatch.Command()
 assert(taintTicker.cancelled)
 ns.TaintWatch.Command("clear")
 assert(#notes == 0)
--- the chat's globals and the pad's bound keys are watched too: those stay tainted until a /reload (11-23)
+-- the chat's globals and the pad's bound keys are watched too: those stay tainted until a /reload
 ui.combat = false
 env.GamepadSharedUtility = { InputBindingManager = { activeBindings = { PADDUP = {} }, bindingSetStack = { {} } } }
 env.issecurevariable = function(t, key)
@@ -151,6 +160,33 @@ assert(joined:find("LAST_ACTIVE_CHAT_EDIT_BOX is tainted (by FlareUI)", 1, true)
     and joined:find("bindingSetStack[1]", 1, true))
 ns.TaintWatch.Command()
 ns.TaintWatch.Command("clear")
+-- the Gamepad UI: a quiet watch runs by itself. The bar's page or focused window first tainted by
+-- FlareUI goes into the error log once, as do actions blocked for FlareUI; nothing in chat
+do
+    local logged, said = {}, #messages
+    ns.LogError = function(where, text) logged[#logged + 1] = where .. ": " .. text end
+    ns.TaintWatch.StartQuiet()
+    assert(not ns.TaintWatch.quietFrame, "not with keyboard and mouse")
+    ns.IsGamepadUI = function() return true end
+    env.GamepadMainActionBarFrame = { PageUnit = { activeBar = 1 } }
+    env.GamepadMode = { FrameControlsManager = { focusedFrame = 1 } }
+    local blame = "OtherAddon"
+    env.issecurevariable = function(t, key) return key ~= "activeBar", key == "activeBar" and blame or nil end
+    ns.TaintWatch.StartQuiet()
+    local quietTicker = ui.timers[#ui.timers]
+    quietTicker.callback()
+    assert(#logged == 0, "another addon's taint isn't FlareUI's to log")
+    blame = "FlareUI"
+    ui:emit("PLAYER_REGEN_DISABLED")
+    assert(#logged == 1 and logged[1] == "taint: PageUnit.activeBar turned tainted (fight start)")
+    quietTicker.callback()
+    assert(#logged == 1, "once")
+    ui:emit("ADDON_ACTION_FORBIDDEN", "OtherAddon", "X")
+    ui:emit("ADDON_ACTION_FORBIDDEN", "FlareUI", "SetPreferredGamepadInteractTarget()")
+    assert(#logged == 2 and logged[2] == "taint: forbidden: SetPreferredGamepadInteractTarget()")
+    assert(#messages == said, "quiet")
+    ns.IsGamepadUI = function() return false end
+end
 
 local function chat(index, text, group)
     local window = env.CreateFrame("ScrollingMessageFrame", "ChatFrame" .. index)
@@ -182,7 +218,7 @@ assert(not sayStore.on and #sayStore.notes == 3)
 say.Command("clear")
 assert(#sayStore.notes == 0)
 
--- (Darbii, 11-29) /fui barlog: Blizzard's bottom bars as Edit Mode opens and closes, kept for the report
+-- /fui barlog: Blizzard's bottom bars as Edit Mode opens and closes, kept for the report
 do
     local bar = env.CreateFrame("Frame", "MainActionBar", env.UIParent)
     bar:SetPoint("BOTTOM", env.UIParent, "BOTTOM", 0, 40)
@@ -195,6 +231,76 @@ do
     assert(#ns.db.global.barLog == 1)
     for _ = 1, 8 do ns.BarLog.Snapshot("again") end
     assert(#ns.db.global.barLog == 6, "the last six snapshots are kept")
+end
+
+-- (12-16) /fui perf auras: an aura container made now, on the target, and what it shows
+do
+    local Create, units = env.CreateFrame, {}
+    env.UnitExists = function(unit) return unit == "target" and units.target end
+    messages = {}
+    ns.Perf.Command("auras")
+    assert(messages[#messages]:find("Target something"), "no target: asks for one")
+    units.target = true
+    local made
+    env.CreateFrame = function(kind, name, parent, template)
+        if kind ~= "AuraContainer" then return Create(kind, name, parent, template) end
+        assert(template == "CustomAuraContainerTemplate")
+        local c = Create("Frame", name, parent)
+        made = c
+        c.groups, c.enabled = {}, {}
+        function c:SetEditModePreviewEnabled() end
+        function c:AddAuraGroup(key, filter, options)
+            self.groups[key] = filter
+            for n = 1, 10 do
+                local b = Create("Frame", nil, self)
+                if n > 1 or filter ~= "HELPFUL" then b:Hide() end
+                -- (12-16, in game: a unit aura button's shown state is secret)
+                if n == 2 and filter == "HARMFUL" then b.IsVisible = function() return "hidden" end end
+                -- (in a fight: the button is forbidden, IsVisible errors)
+                if n == 3 and filter == "HARMFUL" then b.IsVisible = function() error("forbidden object") end end
+                options.initializeFrame(b)
+            end
+        end
+        function c:SetAuraGroupEnabled(key, on) self.enabled[key] = on end
+        function c:SetUnit(unit) self.unit = unit end
+        return c
+    end
+    local styled = {}
+    ns.UnitFrames = { Kit = { InitAuraButton = function(button, size, isDebuff, unit) styled[#styled + 1] = { size, isDebuff, unit } end } }
+    messages = {}
+    ns.Perf.Command("auras")
+    env.CreateFrame = Create
+    ns.UnitFrames = nil
+    assert(#styled == 20 and styled[1][1] == 32 and styled[1][2] == false and styled[11][2] == true and styled[1][3] == "target",
+        "every button gets FlareUI's aura icon look: Blizzard's is empty")
+    assert(made and made.unit == "target" and made.groups.flareTest1 == "HELPFUL" and made.enabled.flareTest2)
+    ui:flushTimers()
+    local saved = ns.db.global.auraTests[1]
+    assert(saved and saved.made and saved.groups == 2 and saved.buttons == 20 and saved.shown == 1 and saved.secret == 2 and not saved.fight,
+        "the result is saved")
+    assert(messages[#messages]:find("out of a fight") and messages[#messages]:find("1 showing"))
+    while #ui.timers > 0 do ui:flushTimers() end
+    assert(made.unit == "none", "the test row lets go of the target afterwards")
+end
+
+-- (12-16, B2) /fui perf timers: the aura timer text interval Blizzard's bindings start with
+do
+    local util = env.C_DurationUtil
+    local interval = 0
+    env.C_DurationUtil = { CreateDurationTextBinding = function()
+        return { SetToDefaults = function() end, GetUpdateInterval = function() return interval end }
+    end }
+    messages = {}
+    ns.Perf.Command("timers")
+    assert(ns.db.global.timerInterval == 0 and table.concat(messages, " "):find("every frame", 1, true))
+    interval = 0.1
+    ns.Perf.Command("timers")
+    assert(ns.db.global.timerInterval == 0.1)
+    env.C_DurationUtil = nil
+    messages = {}
+    ns.Perf.Command("timers")
+    assert(table.concat(messages, " "):find("No duration", 1, true))
+    env.C_DurationUtil = util
 end
 
 print("PASS: performance recording, trace reports, taint observations and missing chat diagnostics")

@@ -149,10 +149,30 @@ S:Row{ key = "bl.bagAutoOpen", half = true, tab = "bags", path = "tweaks.bagAuto
 S:Row{ key = "bl.fastLoot", half = true, tab = "looting", path = "tweaks.fasterLoot", apply = Refresh }
 S:Row{ key = "bl.skipLoot", half = true, tab = "looting", path = "tweaks.skipLootConfirm" }
 -- Loot Roll Window: FlareUI's roll window in place of Blizzard's roll frames (LootRolls.lua);
--- placed in Edit Mode. Its own section, alone, so a full row. On and off take a reload.
-S:Row{ key = "bl.lootRolls", tab = "looting", path = "tweaks.lootRolls", reload = true }
+-- placed in Edit Mode. Its own section, alone, so a full row. Off, Grow Down or Grow Up, as the Loot
+-- Window: one choice over the switch (tweaks.lootRolls) and the growth (tweaks.lootRollGrowth: which
+-- edge stays at the Edit Mode spot). On and off take a reload; the growth is live.
+local startRolls
+S:Row{ key = "bl.lootRolls", kind = "choice", tab = "looting", choices = { "off", "down", "up" },
+    get = function()
+        if not S:GetPath("tweaks.lootRolls") then return "off" end
+        return S:GetPath("tweaks.lootRollGrowth") == "up" and "up" or "down"
+    end,
+    set = function(v)
+        if startRolls == nil then startRolls = S:GetPath("tweaks.lootRolls") and true or false end
+        S:SetPath("tweaks.lootRolls", v ~= "off")
+        if v ~= "off" then S:SetPath("tweaks.lootRollGrowth", v) end
+    end,
+    resetValue = function()
+        if not S:DefaultPath("tweaks.lootRolls") then return "off" end
+        return S:DefaultPath("tweaks.lootRollGrowth") == "up" and "up" or "down"
+    end,
+    apply = function(v)
+        S:TrackReload("bl.lootRolls", v ~= "off", startRolls)
+        if v ~= "off" and ns.LootRolls and ns.LootRolls.Place then ns.LootRolls.Place() end
+    end }
 -- (no Background Opacity: the window reads badly see-through)
--- Loot Window (PR #146 by Xentinus; built like the loot roll window, no look options of
+-- Loot Window (built like the loot roll window, no look options of
 -- its own): FlareUI's loot window in place of Blizzard's (LootWindow.lua). Its item marks follow the
 -- Bags options; Show Free Bag Slots, Growth and Row Order are its extras. On and off take a reload.
 -- Loot Window: Off, Grow Down or Grow Up, one choice over the switch (tweaks.lootWindow) and Growth
@@ -169,7 +189,10 @@ S:Row{ key = "bl.lootWindow", kind = "choice", tab = "looting", choices = { "off
         S:SetPath("tweaks.lootWindow", v ~= "off")
         if v ~= "off" then S:SetPath("tweaks.lootWindowGrowth", v) end
     end,
-    resetValue = function() return "off" end,
+    resetValue = function()
+        if not S:DefaultPath("tweaks.lootWindow") then return "off" end
+        return S:DefaultPath("tweaks.lootWindowGrowth") == "up" and "up" or "down"
+    end,
     apply = function(v)
         S:TrackReload("bl.lootWindow", v ~= "off", startWindow)
         if v ~= "off" and ns.LootWindow and ns.LootWindow.Replace then ns.LootWindow:Replace() end
@@ -196,7 +219,10 @@ S:Row{ key = "bl.lootFeed", kind = "choice", tab = "looting", choices = { "off",
         if on then S:SetPath("tweaks.lootFeedIcons", value) end
         S:TrackReload("bl.lootFeed", on, startFeed)
     end,
-    resetValue = function() return "off" end }
+    resetValue = function()
+        if not S:DefaultPath("tweaks.lootFeed") then return "off" end
+        return S:DefaultPath("tweaks.lootFeedIcons") == "round" and "round" or "square"
+    end }
 local LOOT_QUALITY = {}
 -- Poor (0) is the lowest, so it lets every item through: named All Items (a player read it as grey only)
 for quality = 0, 4 do
@@ -228,6 +254,11 @@ S:Row{ key = "bl.lootFeedPosition", kind = "choice", tab = "looting", parent = "
     apply = function() if ns.LootFeed and ns.LootFeed.Refresh then ns.LootFeed:Refresh() end end }
 S:Row{ key = "bl.lootFeedAlign", kind = "choice", tab = "looting", parent = "bl.lootFeed", path = "tweaks.lootFeedAlign",
     choices = { "left", "center", "right" }, disabled = NoFeed }
+-- Line Time (accessibility): seconds a line takes to rise, 3 to 15
+local FEED_TIMES = {}
+for s = 3, 15 do FEED_TIMES[#FEED_TIMES + 1] = { s, s .. " s" } end
+S:Row{ key = "bl.lootFeedTime", kind = "range", tab = "looting", parent = "bl.lootFeed", path = "tweaks.lootFeedTime",
+    choices = FEED_TIMES, disabled = NoFeed }
 
 -- BANK & VENDOR (the Bags tab had grown too long): the bank window (Bags.lua 4e). Forever's bank is one window
 -- whatever Combined Bags says, so only another bag addon greys these.
@@ -268,9 +299,9 @@ S:FontRows{ module = "bl", tab = "fonts", section = "bl.fonts", fonts = {
     -- (the loot window's item levels take the Item Level font too)
     if ns.LootWindow and ns.LootWindow.ApplyFont then ns.LootWindow:ApplyFont() end
 end }
--- the loot roll window (and the loot window, which takes its font) and the loot feed in a section of
--- their own (Loot Rolls)
+-- the loot window, the loot roll window and the loot feed in a section of their own
 S:FontRows{ module = "bl", tab = "fonts", section = "bl.fontsLoot", fonts = {
+    { key = "lootWindow", path = "tweaks.lootWindowFont" },
     { key = "lootRolls", path = "tweaks.lootRollFont" },
     { key = "lootFeed", path = "tweaks.lootFeedFont" },
 }, apply = function()

@@ -97,6 +97,8 @@ end
 env.CanGuildBankRepair = function() return true end
 env.GetGuildBankWithdrawMoney = function() return -1 end
 env.C_CurrencyInfo = { GetCoinText = function(value) return value .. " copper" end }
+-- (kiwi 12-13) gold in chat lines with the coin icons: the game's money string
+env.GetMoneyString = function(value, separate) return value .. (separate and " |Tcoin|t" or "?") end
 env.C_MerchantFrame = {
     IsSellAllJunkEnabled = function() return true end,
     GetNumJunkItems = function() return junk end,
@@ -141,14 +143,72 @@ do
     db.syncUI = nil
 end
 
+-- (12-16, Prisma) the quest offer page shows the quest's level before the title
+local questTitle = { text = "Wanted: Hogger" }
+function questTitle:SetText(text) self.text = text end
+function questTitle:GetText() return self.text end
+env.QuestInfoTitleHeader = questTitle
+env.QUEST_TEMPLATE_DETAIL, env.QUEST_TEMPLATE_REWARD = {}, {}
+env.QuestInfo_Display = function() questTitle.text = "Wanted: Hogger" end
+env.GetQuestID = function() return 176 end
+env.C_QuestLog = env.C_QuestLog or {}
+env.C_QuestLog.GetQuestDifficultyLevel = function(id) return id == 176 and 11 or 0 end
 assert(tweaks:ShouldLoad())
+-- (12-17) the NPC dialogs: gossip lines (their info has the level) and the older greeting page
+local gossipBox = { ForEachFrame = function() end, RegisterCallback = function(self, _, cb, owner) self.cb, self.owner = cb, owner end }
+env.GossipFrame = { GreetingPanel = { ScrollBox = gossipBox } }
+env.ScrollBoxListMixin = { Event = { OnInitializedFrame = "OnInitializedFrame" } }
+env.ScrollUtil = { AddInitializedFrameCallback = function(box, cb, owner, iterate)
+    if iterate then box:ForEachFrame(cb) end
+    box:RegisterCallback("OnInitializedFrame", function(o, frame, data) cb(o, frame, data) end, owner)
+end }
+local greetButtons = {}
+env.QuestFrameGreetingPanel = { titleButtonPool = { EnumerateActive = function() return pairs(greetButtons) end } }
+env.QuestFrameGreetingPanel_OnShow = function() end
+env.GetActiveQuestID = function(i) return i == 1 and 176 or 0 end
+env.GetActiveTitle = function() return "Wanted: Hogger" end
+env.GetAvailableQuestInfo = function() return false, 0, false, false, 177 end
+env.GetAvailableTitle = function() return "The Collector" end
+env.C_QuestLog.GetQuestDifficultyLevel = function(id) return (id == 176 and 11) or (id == 177 and 10) or 0 end
+local function line(text, id, active)
+    return { text = text, isActive = active, GetID = function() return id end,
+        GetText = function(self) return self.text end, SetText = function(self, t) self.text = t end,
+        SetTextAndResize = function(self, t) self.text, self.resized = t, true end }
+end
 tweaks:Init()
+-- both off by default: nothing changes
+env.QuestInfo_Display(env.QUEST_TEMPLATE_DETAIL)
+assert(questTitle.text == "Wanted: Hogger", "off by default")
+local g = line("|cff000000Wanted: Hogger|r", 1)
+gossipBox.cb(gossipBox.owner, g, { info = { questID = 176, title = "Wanted: Hogger", questLevel = 11 } })
+assert(g:GetText() == "|cff000000Wanted: Hogger|r", "NPC levels off by default")
+ns.db.profile.tweaks.questLevelWindow, ns.db.profile.tweaks.questLevelNpc = true, true
+gossipBox.cb(gossipBox.owner, g, { info = { questID = 176, title = "Wanted: Hogger", questLevel = 11 } })
+assert(g:GetText() == "|cff000000[11] Wanted: Hogger|r" and g.resized, g:GetText())
+gossipBox.cb(gossipBox.owner, g, { info = { questID = 176, title = "Wanted: Hogger", questLevel = 11 } })
+assert(g:GetText() == "|cff000000[11] Wanted: Hogger|r", "one level, not two")
+greetButtons = { [line("Wanted: Hogger", 1, 1)] = true, [line("The Collector", 1, 0)] = true }
+env.QuestFrameGreetingPanel_OnShow()
+for b in pairs(greetButtons) do
+    assert(b:GetText() == "[11] Wanted: Hogger" or b:GetText() == "[10] The Collector", b:GetText())
+end
+env.QuestInfo_Display(env.QUEST_TEMPLATE_DETAIL)
+assert(questTitle.text == "[11] Wanted: Hogger", questTitle.text)
+env.QuestInfo_Display(env.QUEST_TEMPLATE_REWARD)
+assert(questTitle.text == "Wanted: Hogger", "the turn-in page is left alone")
+env.GetQuestID = function() return 0 end
+env.QuestInfo_Display(env.QUEST_TEMPLATE_DETAIL)
+assert(questTitle.text == "Wanted: Hogger", "no quest, no level")
+ns.Tweaks.InitQuestLevel()   -- (twice: one hook)
+env.GetQuestID = function() return 176 end
+env.QuestInfo_Display(env.QUEST_TEMPLATE_DETAIL)
+assert(questTitle.text == "[11] Wanted: Hogger", "one level, not two")
 assert(cv.cameraDistanceMaxZoomFactor == "2.6" and cv.cameraZoomSpeed == "50")
 assert(env.CameraZoomIn(1) == 4 and env.CameraZoomOut(0.5) == 0.5)
 assert(cv.mapFade == "1" and cv.ActionButtonUseKeyDown == "1" and cv.showTutorials == "0")
 assert(ns.CharDB().forcedCVars.keyDown == "0" and ns.db.global.forcedCVars.keyDown == nil)
 assert(ns.CharDB().mailName == "Marin Reed")
--- (11-24) the Mail Address Book: a character or an old recipient can be taken off; the character's saved data stays
+-- the Mail Address Book: a character or an old recipient can be taken off; the character's saved data stays
 do
     local entries, menuUtil, guidDb = {}, env.MenuUtil, ns.CharDB()
     local function node(prefix)
@@ -168,7 +228,7 @@ do
     tweaks.MailMenu(env.UIParent)
     assert(not entries["Old Alt"] and not entries["Stranger"] and not entries["Remove from the List"])
     assert(old.mailHidden and old.other == 1 and guidDb.lastMailTo == nil and #guidDb.recentMail == 0)
-    -- (11-29, capo) the last 5 recipients, newest first, and contacts added from To:, shared by the account
+    -- the last 5 recipients, newest first, and contacts added from To:, shared by the account
     for i = 1, 7 do tweaks.MailSent(guidDb, "Friend " .. i) end
     tweaks.MailSent(guidDb, "Friend 5")
     assert(#guidDb.recentMail == 5 and guidDb.recentMail[1] == "Friend 5" and guidDb.recentMail[2] == "Friend 7")
@@ -184,11 +244,22 @@ do
     entries["Remove from the List/Friend 7"]()
     tweaks.MailMenu(env.UIParent)
     assert(not entries["Bob Smith"] and not entries["Friend 7"] and entries["Friend 5"])
+    -- the arrow sits inside the name box's end, and the text stops short of it
+    local box = env.SendMailNameEditBox
+    local insets = { 5, 3, 0, 0 }
+    box.GetTextInsets = function() return unpack(insets) end
+    box.SetTextInsets = function(_, l, r, t, b) insets = { l, r, t, b } end
+    tweaks.mailButton, tweaks.mailInsets = env.CreateFrame("Button", nil, box), nil
+    tweaks.MailButtonShown(true)
+    assert(tweaks.mailButton:IsShown() and insets[1] == 5 and insets[2] == 19, "room for the arrow")
+    tweaks.MailButtonShown(false)
+    assert(not tweaks.mailButton:IsShown() and insets[2] == 3, "Blizzard's own room back")
+    tweaks.mailButton, tweaks.mailInsets = nil, nil
     guidDb.recentMail, ns.db.global.mailContacts = nil, nil
     env.SendMailNameEditBox:SetText("")
     ns.db.global.characters.Old, env.MenuUtil = nil, menuUtil
 end
--- Quality of Life never touches which nameplates show (11-23): that is the Nameplates module's
+-- Quality of Life never touches which nameplates show: that is the Nameplates module's
 ui:emit("PLAYER_REGEN_DISABLED")
 ui:emit("PLAYER_REGEN_ENABLED")
 assert(cv.nameplateShowEnemies == "1" and cv.nameplateShowFriendlyPlayers == "1" and cv.nameplateShowFriendlyNpcs == "0")
@@ -207,7 +278,7 @@ env.MerchantFrame_UpdateMerchantInfo()
 assert(vendor:GetWidth() == 666 and env.MerchantItem20:IsShown() and env.MERCHANT_ITEMS_PER_PAGE == 20)
 env.MerchantFrame_UpdateBuybackInfo()
 assert(vendor:GetWidth() == 336 and not env.MerchantItem20:IsShown())
--- (#246) in a fight the game blocks the resize: the layout waits for the fight's end
+-- in a fight the game blocks the resize: the layout waits for the fight's end
 do
     ui.combat = true
     vendor:Show()
@@ -235,7 +306,7 @@ ui:flushTimers()
 assert(sales == 2)
 money = 150
 ui:flushTimers()
-assert(texts[#texts]:find("Sold 3 junk items for 180 copper", 1, true))
+assert(texts[#texts]:find("Sold 3 junk items for 180 |Tcoin|t", 1, true), "coin icons")
 db.repairGuild = true
 repair = 25
 ui:emit("MERCHANT_SHOW")
@@ -252,13 +323,115 @@ ui:emit("LOOT_CLOSED")
 slots = 1
 ui:emit("LOOT_READY", true)
 assert(loot[4] == 1)
+
+-- a slot the server turned down in the burst is asked for again while the window is open
+ui:emit("LOOT_CLOSED")
+ui:flushTimers()   -- (the last window's retry finds it closed: nothing)
+assert(#loot == 4, "No retry after the loot window closed")
+local function ClearLoot() for i = #loot, 1, -1 do loot[i] = nil end end
+env.Enum = env.Enum or {}
+env.Enum.LootSlotType = env.Enum.LootSlotType or { None = 0, Item = 1, Money = 2 }
+local slotType, slotLocked, freeSlots = {}, {}, 5
+env.GetLootSlotType = function(slot) return slotType[slot] or 0 end
+env.GetLootSlotInfo = function(slot) return nil, nil, 1, nil, 1, slotLocked[slot] end
+env.C_Container.GetContainerNumFreeSlots = function() return freeSlots end
+-- an item, money, and an item waiting on a roll (locked: never asked for)
+slots, slotType, slotLocked = 3, { 1, 2, 1 }, { [3] = true }
+ClearLoot()
+ui:emit("LOOT_READY", true)
+assert(table.concat(loot, ",") == "2,1", "The burst skips a slot waiting on a roll")
+slotType[2] = 0   -- the money came, the item didn't
+ui:flushTimers()
+assert(table.concat(loot, ",") == "2,1,1", "A slot still full is asked for again")
+slotType[1] = 0
+ui:flushTimers()
+assert(#loot == 3 and #ui.timers == 0, "Nothing left to take: no more tries")
+-- a slot that never goes: a few tries, then it stays for the player
+ui:emit("LOOT_CLOSED")
+slots, slotType, slotLocked = 1, { 1 }, {}
+ClearLoot()
+ui:emit("LOOT_READY", true)
+for _ = 1, 5 do ui:flushTimers() end
+assert(#loot == 4, "Three more tries at most")
+-- bags full: the burst only, no tries (one "Inventory is full" is enough)
+ui:emit("LOOT_CLOSED")
+freeSlots = 0
+ClearLoot()
+ui:emit("LOOT_READY", true)
+ui:flushTimers()
+assert(#loot == 1, "No retries with the bags full")
+ui:emit("LOOT_CLOSED")
+ui:flushTimers()
+-- the loot window goes see-through for the grab and comes back when the player must act
+do
+    local frame = env.CreateFrame("Frame", nil, env.UIParent)
+    env.LootFrame = frame
+    local closed = 0
+    env.CloseLoot = function() closed = closed + 1 end
+    freeSlots, ui.time = 5, 300
+    slots, slotType, slotLocked = 2, { 1, 1 }, {}
+    ui:emit("LOOT_READY", true)
+    assert(frame:GetAlpha() == 0, "see-through for the grab")
+    ui:emit("LOOT_CLOSED")
+    assert(frame:GetAlpha() == 1, "its own opacity back with LOOT_CLOSED")
+    -- Blizzard's close animation leaves its window at 0 before the next loot: it comes back at full
+    frame:SetAlpha(0)
+    ui.time = 301
+    ui:emit("LOOT_READY", true)
+    ui:emit("UI_ERROR_MESSAGE", 3, env.ERR_INV_FULL)
+    assert(frame:GetAlpha() == 1, "a loot error shows it at once, at full opacity")
+    ui:emit("LOOT_CLOSED")
+    frame:SetAlpha(1)
+    -- loot still there after a moment: back for the player, the loot left open
+    ui.time = 302
+    ui:emit("LOOT_READY", true)
+    local driver = tweaks.loot.driver
+    driver:RunScript("OnUpdate", 0)
+    assert(frame:GetAlpha() == 0, "held see-through while the grab runs")
+    ui.time = 304
+    driver:RunScript("OnUpdate", 0)
+    assert(frame:GetAlpha() == 1 and closed == 0, "loot left: the window comes back")
+    ui:emit("LOOT_CLOSED")
+    -- everything taken but no LOOT_CLOSED came: closed, not left open and empty
+    ui.time = 306
+    ui:emit("LOOT_READY", true)
+    slotType = { 0, 0 }
+    ui.time = 308
+    driver:RunScript("OnUpdate", 0)
+    assert(closed == 1, "nothing left: the loot closes")
+    ui:emit("LOOT_CLOSED")
+    -- a slot on a roll, or full bags: the window stays in sight
+    ui.time = 310
+    slotType, slotLocked = { 1, 1 }, { [2] = true }
+    ui:emit("LOOT_READY", true)
+    assert(frame:GetAlpha() == 1, "a roll: the player's")
+    ui:emit("LOOT_CLOSED")
+    ui.time, slotLocked, freeSlots = 312, {}, 0
+    ui:emit("LOOT_READY", true)
+    assert(frame:GetAlpha() == 1, "full bags: the player's")
+    ui:emit("LOOT_CLOSED")
+    -- the Gamepad UI: the window the controller focuses is faded by animation, never written
+    do
+        local isGamepad, fades = ns.IsGamepadUI, {}
+        ns.IsGamepadUI = function() return true end
+        ns.FadeBlizzard = function(region, alpha) fades[#fades + 1] = { region, alpha } end
+        ui.time, freeSlots = 314, 5
+        ui:emit("LOOT_READY", true)
+        assert(frame:GetAlpha() == 1 and fades[1][1] == frame and fades[1][2] == 0, "faded by animation")
+        ui:emit("LOOT_CLOSED")
+        assert(frame:GetAlpha() == 1 and fades[#fades][2] == nil, "the animation stops: its own alpha shows")
+        ns.IsGamepadUI, ns.FadeBlizzard = isGamepad, nil
+    end
+    env.LootFrame, ui.time, freeSlots = nil, nil, 5
+    ui:flushTimers()
+end
 ui:emit("LOOT_BIND_CONFIRM", 4)
 ui:emit("CONFIRM_DISENCHANT_ROLL", 5, 3)
 assert(#confirmations == 0)
 ui:flushTimers()
 assert(confirmations[1][1] == "bind" and confirmations[1][2] == 4 and hidden[1] == "LOOT_BIND")
 assert(confirmations[2][3] == 3 and hidden[2] == "CONFIRM_LOOT_ROLL")
--- the Gamepad UI: closing Blizzard's pop-up from addon code breaks its controller focus, so it asks (11-23)
+-- the Gamepad UI: closing Blizzard's pop-up from addon code breaks its controller focus, so it asks
 do
     local isGamepad = ns.IsGamepadUI
     ns.IsGamepadUI = function() return true end
@@ -303,7 +476,7 @@ end
 ui:emit("CONFIRM_SUMMON", 0, false)
 ns.CancelDialog("FLAREUI_ACCEPT_SUMMON")
 assert(not tweaks.summon.pending and summoned == 1)
--- (11-24) declined on Blizzard's pop-up while it waits for a fight: the wait ends, and a later summon counts anew
+-- declined on Blizzard's pop-up while it waits for a fight: the wait ends, and a later summon counts anew
 ui:emit("CONFIRM_SUMMON")
 combatUnits.player = true
 for _ = 1, 11 do tweaks.summon.ticker.callback() end
@@ -336,6 +509,32 @@ assert(food.FlareUI_PetFood:IsShown())
 db.petFood = false
 ui:emit("UNIT_PET", "player")
 assert(not food.FlareUI_PetFood:IsShown())
+-- Pet Food in Bags asks the game once per item ID; a new pet or a pet level asks again
+do
+    local asks, eats, cached, canEat = 0, true, false, env.C_PetInfo.CanPetEatItem
+    env.C_PetInfo.CanPetEatItem = function() asks = asks + 1; return eats end
+    local cItem = env.C_Item
+    env.C_Item = { IsItemDataCachedByID = function() return cached end }
+    db.petFood = true
+    ui:emit("UNIT_PET", "player")
+    bag:UpdateItems()
+    assert(asks == 1 and food.FlareUI_PetFood:IsShown(), "a yes is kept")
+    eats = false
+    ui:emit("UNIT_LEVEL", "pet")
+    assert(asks == 1, "a pet level only forgets the answers")
+    bag:UpdateItems()
+    bag:UpdateItems()
+    assert(asks == 3 and not food.FlareUI_PetFood:IsShown(), "a no for an item not loaded yet is asked again")
+    cached = true
+    bag:UpdateItems()
+    bag:UpdateItems()
+    assert(asks == 4 and not food.FlareUI_PetFood:IsShown(), "a no for a loaded item is kept")
+    eats = true
+    ui:emit("UNIT_PET", "player")
+    assert(asks == 5 and food.FlareUI_PetFood:IsShown(), "a new pet asks again")
+    env.C_PetInfo.CanPetEatItem, env.C_Item = canEat, cItem
+    env.wipe(ns.Tweaks.petDiet)
+end
 
 local scale = tweaks.UIScale
 scale.Remember()
@@ -348,7 +547,7 @@ ui:flushTimers()
 assert(ns.db.global.uiScale == nil and cv.useUiScale == "0" and cv.uiscale == "0.75")
 ns.db.global.uiScale, ns.db.global.uiScaleCustom = "custom", 0.2
 assert(scale.Value() == scale.CUSTOM_MIN)
--- (12-01 audit CO-3) at login only the scale on screen: Blizzard's two settings untouched and no backup taken
+-- at login only the scale on screen: Blizzard's two settings untouched and no backup taken
 -- before the game has loaded them
 do
     local use, size = cv.useUiScale, cv.uiscale
@@ -427,9 +626,40 @@ ui:emit("QUEST_COMPLETE")
 choices = 1
 ui:emit("QUEST_COMPLETE")
 assert(table.concat(picked, " ") == "active:2 available:5 option:11 option:11 accepted completed reward:1")
+-- the quest options follow the Quest Tracker's switch, Skip Gossip follows Quality of Life's
+do
+    picked = {}
+    db.enabled, ns.db.profile.objectivetracker = false, { enabled = true }
+    ui:emit("QUEST_DETAIL")
+    ui:emit("GOSSIP_CLOSED")
+    ui:emit("GOSSIP_SHOW")
+    assert(table.concat(picked, " ") == "accepted", "Quality of Life off: quests only")
+    db.enabled, ns.db.profile.objectivetracker.enabled = true, false
+    ui:emit("QUEST_DETAIL")
+    ui:emit("GOSSIP_SHOW")
+    assert(table.concat(picked, " ") == "accepted option:11", "tracker off: Skip Gossip only")
+    ns.db.profile.objectivetracker.enabled = true
+    -- saved on while Quality of Life was off: they did nothing, so they don't start; asked once
+    assert(db.questsMoved and db.autoAcceptQuests, "with Quality of Life on they stay")
+    db.enabled, db.questsMoved = false, nil
+    local started, global = tweaks.accountStarted, ns.db.global
+    tweaks.accountStarted, ns.db.global = true, { forcedCVars = {} }
+    tweaks:ShouldLoad()
+    assert(db.autoAcceptQuests == false and db.autoTurnInQuests == false and db.questsMoved)
+    db.autoAcceptQuests = true
+    tweaks:ShouldLoad()
+    assert(db.autoAcceptQuests, "picked since: kept")
+    picked = {}
+    ui:emit("QUEST_DETAIL")
+    assert(#picked == 1, "one listener, however often it starts: " .. table.concat(picked, " "))
+    db.enabled, ns.db.profile.objectivetracker = true, nil
+    tweaks.accountStarted, ns.db.global = started, global
+end
 
 -- An unchanged source snapshot keeps its original timestamp. A recipient applies changed fields once.
 db.enabled, db.syncUI = false, true
+-- Wider Vendor sits on Bags & Looting: it works with Quality of Life off
+assert(tweaks.WideMerchant.On(), "Wider Vendor without Quality of Life")
 local now, filters, channels, bank, guildInvites = 1000, { "SAY" }, { "General", 1 }, true, true
 local chatName, chatSize, updated, actionBar = "Main", 14, 0, true
 env.Constants = { ChatFrameConstants = { MaxChatWindows = 1 } }
@@ -483,8 +713,8 @@ assert(store.snapshot == initial, "An identical snapshot does not request anothe
 cv.autoLootDefault, now, chatSize = "0", 1001, 15
 ui:emit("ADDON_LOADED", "AnotherAddon")
 tweaks:MakeSyncSource()
-assert(store.snapshot.savedAt == 1001 and store.snapshot.stamps.chat == 1001)
-assert(store.snapshot.stamps.chatFilters == 1000 and store.snapshot.cvarStamps.autoLootDefault == 1001)
+assert(store.snapshot ~= initial and store.snapshot.savedAt == 1001 and store.snapshot.cvars.autoLootDefault == "0")
+assert(store.snapshot.stamps == nil and store.snapshot.cvarStamps == nil, "no per-part stamps are saved")
 
 guid, cv.autoLootDefault, chatName, chatSize = "Player-Other", "1", "Old", 11
 filters, channels, bank, ignored, guildInvites, actionBar = { "YELL" }, { "Trade" }, false, false, false, false
@@ -492,7 +722,7 @@ env.ChatTypeInfo.SAY.colorNameByClass = false
 env.EditModeManagerFrame.layoutInfo.activeLayout = 2
 assert(tweaks:ShouldLoad() and not tweaks:IsSyncSource())
 ui:flushTimers()
--- (11-26) nothing copies on its own: the first login asks once
+-- nothing copies on its own: the first login asks once
 assert(opened[#opened][1] == "FLAREUI_SYNC_ASK" and opened[#opened][2] == "Marin Reed")
 assert(cv.autoLootDefault == "1" and chatName == "Old", "nothing copied before the answer")
 ns.Dialogs.FLAREUI_SYNC_ASK.OnAccept()
@@ -516,21 +746,25 @@ do
     ui:flushTimers()
 end
 
--- what doesn't ask the other characters to reload (11-23, Shweep): a setting new to the list, channels in
+-- what doesn't ask the other characters to reload: a setting new to the list, channels in
 -- another order, a channel this one can't join, a switch flipped while playing
 do
     local same = { source = store.source }
-    local old = { savedAt = 5, sourceGuid = store.source.guid, cvars = { a = "1" }, cvarStamps = { a = 5 }, stamps = {},
+    local old = { savedAt = 5, sourceGuid = store.source.guid, cvars = { a = "1" },
         chat = { { name = "Main", messages = { "SAY", "YELL" }, channels = { "General", 1, "Trade", 2 } } } }
-    for _, part in ipairs({ "layout", "chatFilters", "chat", "bags", "bagFlags", "guild", "actionBars", "chatColors" }) do old.stamps[part] = 5 end
-    local new = { cvars = { a = "1", b = "1" },
+    local reordered = { cvars = { a = "1" },
         chat = { { name = "Main", messages = { "YELL", "SAY" }, channels = { "Trade", 7, "General", 1 } } } }
-    tweaks.StampSyncSnapshot(same, old, new)
-    assert(same.snapshot == new and new.cvarStamps.b == nil and new.cvarStamps.a == 5, "a new setting isn't a change")
-    assert(new.stamps.chatFilters == 5 and new.stamps.chat == 5, "the same channels in another order")
+    tweaks.SaveSyncSnapshot(same, old, reordered)
+    assert(same.snapshot == nil, "the same channels in another order are no change")
+    local new = { cvars = { a = "1", b = "1" }, chat = reordered.chat }
+    tweaks.SaveSyncSnapshot(same, old, new)
+    assert(same.snapshot == new and new.savedAt > 5, "a setting new to the list is saved")
     local third = { cvars = { a = "2", b = "1" }, chat = new.chat }
-    tweaks.StampSyncSnapshot(same, new, third)
-    assert(third.cvarStamps.a > 5 and third.cvarStamps.b == nil)
+    tweaks.SaveSyncSnapshot(same, new, third)
+    assert(same.snapshot == third and third.savedAt > new.savedAt)
+    local fourth = { cvars = { a = "2", b = "1" }, chat = new.chat }
+    tweaks.SaveSyncSnapshot(same, third, fourth)
+    assert(same.snapshot == third, "nothing changed: nothing saved")
     assert(tweaks.SYNC_NO_RELOAD.nameplateShowEnemies)
     local isGamepad = ns.IsGamepadUI
     ns.IsGamepadUI = function() return true end
@@ -577,7 +811,7 @@ do
     ns.IsGamepadUI = isGamepad
 end
 
--- (11-26) Not Now is an answer too: never asked again, nothing copied; a character that took syncs
+-- Not Now is an answer too: never asked again, nothing copied; a character that took syncs
 -- before is told once that copies are by hand now, and isn't asked
 do
     guid, cv.autoLootDefault = "Player-Declines", "1"
@@ -603,6 +837,54 @@ do
     -- the source itself has nothing to copy
     guid = store.source.guid
     assert(not tweaks:CanCopySync())
+end
+
+-- /way yields to TomTom and to Polestar when Polestar owns /way (answerTomTom enabled or slash claimed)
+do
+    local prevTomTom, prevPolestar = addons.TomTom, addons.Polestar
+    db.way = true
+
+    addons.TomTom, addons.Polestar = false, false
+    env.PolestarDB, env.SLASH_POLESTARWAY1 = nil, nil
+    env.SLASH_FLAREWAY1, env.SlashCmdList.FLAREWAY = nil, nil
+    assert(not tweaks:TomTomOwnsWay(), "FlareUI can own /way without TomTom or Polestar")
+    tweaks.InitWay()
+    assert(env.SLASH_FLAREWAY1 == "/way" and type(env.SlashCmdList.FLAREWAY) == "function", "InitWay registers /way when uncontested")
+
+    -- Polestar installed with default settings (nav.answerTomTom off): FlareUI keeps /way
+    addons.TomTom, addons.Polestar = false, true
+    env.PolestarDB = { settings = { nav = { answerTomTom = false } } }
+    env.SLASH_POLESTARWAY1 = nil
+    env.SLASH_FLAREWAY1, env.SlashCmdList.FLAREWAY = nil, nil
+    assert(not tweaks:TomTomOwnsWay(), "Polestar with answerTomTom off does not own /way")
+    tweaks.InitWay()
+    assert(env.SLASH_FLAREWAY1 == "/way" and type(env.SlashCmdList.FLAREWAY) == "function", "InitWay registers /way while Polestar answerTomTom is off")
+
+    -- Polestar with nav.answerTomTom enabled (before Polestar's PLAYER_LOGIN claims the slash): FlareUI yields
+    env.PolestarDB = { settings = { nav = { answerTomTom = true } } }
+    env.SLASH_FLAREWAY1, env.SlashCmdList.FLAREWAY = nil, nil
+    assert(tweaks:TomTomOwnsWay(), "Polestar with answerTomTom on keeps /way")
+    tweaks.InitWay()
+    assert(not env.SLASH_FLAREWAY1 and not env.SlashCmdList.FLAREWAY, "InitWay must not register /way while Polestar answerTomTom is on")
+
+    -- Polestar already claimed SLASH_POLESTARWAY1 (e.g. enabled mid-session): FlareUI yields even without DB key
+    env.PolestarDB = nil
+    env.SLASH_POLESTARWAY1 = "/way"
+    env.SLASH_FLAREWAY1, env.SlashCmdList.FLAREWAY = nil, nil
+    assert(tweaks:TomTomOwnsWay(), "Polestar with SLASH_POLESTARWAY1 set keeps /way")
+    tweaks.InitWay()
+    assert(not env.SLASH_FLAREWAY1 and not env.SlashCmdList.FLAREWAY, "InitWay must not register /way once SLASH_POLESTARWAY1 is set")
+
+    addons.TomTom, addons.Polestar = true, false
+    env.PolestarDB, env.SLASH_POLESTARWAY1 = nil, nil
+    env.SLASH_FLAREWAY1, env.SlashCmdList.FLAREWAY = nil, nil
+    assert(tweaks:TomTomOwnsWay(), "TomTom keeps /way")
+    tweaks.InitWay()
+    assert(not env.SLASH_FLAREWAY1 and not env.SlashCmdList.FLAREWAY, "InitWay must not register /way while TomTom is loaded")
+
+    addons.TomTom, addons.Polestar = prevTomTom, prevPolestar
+    env.PolestarDB, env.SLASH_POLESTARWAY1 = nil, nil
+    db.way = nil
 end
 
 print("PASS: Quality of Life vendor, quests, sync, loot, visibility and CVar behavior")

@@ -7,13 +7,20 @@ local _, ns = ...
 --------------------------------------------------
 --------------------------------------------------
 -- EVERY FLAREUI ERROR INTO THE LOG (/fui errors, Core.lua ns.LogError)
--- Before, the log held only errors from a few wrapped calls and blocked actions: an error in any event
--- handler, hook or file load went to the game's error handler alone, so the log stayed empty (Malkkav
--- 11-30). The game's handler is wrapped here, in the first file, so load errors count too: an error whose
--- text or stack names a FlareUI file is written down, then handed on unchanged (a tail call: the next
--- handler, a bug addon's or Blizzard's, sees the same error and stack). A handler another addon sets
--- later is wrapped the same way. Errors before the saved settings open wait in ns.earlyErrors.
+-- An error in any event handler, hook or file load goes to the game's error handler alone. FlareUI reads
+-- it from the game's error window (a post-hook, below), set up in the first file so load errors count
+-- too: an error whose text or stack names a FlareUI file is written down. A bug addon's handler is
+-- wrapped instead, and the error handed on unchanged (a tail call: the next handler sees the same error
+-- and stack). Errors before the saved settings open wait in ns.earlyErrors.
 --------------------------------------------------
+-- Every FlareUI line in the chat: one prefix in one colour; an error's text in red. Here, first in the
+-- TOC, so every file can use it, even when others didn't load.
+function ns.Print(text, isError)
+    text = tostring(text or "")
+    if isError then text = "|cffff4040" .. text .. "|r" end
+    print("|cff00ccffFlareUI:|r " .. text)
+end
+
 local Errors = { PATH = "AddOns[/\\]FlareUI[/\\]", MAX_TEXT = 900, MAX_EARLY = 20, LINES = 12 }
 ns.ErrorCatch = Errors
 ns.earlyErrors = {}
@@ -78,20 +85,48 @@ function Errors.Wrap(handler)
 end
 Errors.wrapped = setmetatable({}, { __mode = "k" })
 
--- the handler in place now, wrapped unless it already is ours
+-- The game's own handler is never wrapped while its error window takes the errors: a wrapper is
+-- FlareUI code, so Blizzard's handler and its window then ran as FlareUI's on every error of any addon,
+-- which taints the Gamepad UI's window focus (its action bars are blocked in a fight).
+-- FlareUI reads the errors after the window has them instead (a post-hook). A handler another
+-- addon sets (a bug addon) isn't Blizzard's and is wrapped as before.
+Errors.start = geterrorhandler and geterrorhandler()
+function Errors.HookWindow()
+    local frame = _G.ScriptErrorsFrame
+    if Errors.hooked or not (hooksecurefunc and frame and type(frame.DisplayMessageInternal) == "function") then return end
+    Errors.hooked = true
+    -- (warnings come without a stack)
+    hooksecurefunc(frame, "DisplayMessageInternal", function(_, message, _, stack)
+        if stack ~= nil then pcall(Errors.Catch, message, stack) end
+    end)
+end
+
+-- the handler in place now, wrapped unless it already is ours or the game's own (read through its window)
 function Errors.Ensure()
     if not (geterrorhandler and seterrorhandler) then return end
     local current = geterrorhandler()
-    if Errors.wrapped[current] then return end
-    seterrorhandler(Errors.Wrap(current))
+    local blizzard = Errors.hooked and Errors.start ~= nil and not _G.BugGrabber
+    -- the game's handler wrapped before its window could be hooked: back to the game's own
+    if blizzard and current == Errors.startWrap then
+        seterrorhandler(Errors.start)
+        return
+    end
+    if Errors.wrapped[current] or (blizzard and current == Errors.start) then return end
+    local wrap = Errors.Wrap(current)
+    if current == Errors.start then Errors.startWrap = wrap end
+    seterrorhandler(wrap)
 end
+pcall(Errors.HookWindow)
 pcall(Errors.Ensure)
 -- another addon's handler set later (a bug addon, as it loads): wrapped after each addon loads and at login.
--- (Forever forbids hooking seterrorhandler: 12-01, that stopped this whole file)
+-- (Forever forbids hooking seterrorhandler: a hook stops this whole file)
 Errors.watch = CreateFrame("Frame")
 Errors.watch:RegisterEvent("ADDON_LOADED")
 Errors.watch:RegisterEvent("PLAYER_LOGIN")
-Errors.watch:SetScript("OnEvent", function() pcall(Errors.Ensure) end)
+Errors.watch:SetScript("OnEvent", function()
+    pcall(Errors.HookWindow)
+    pcall(Errors.Ensure)
+end)
 
 local LIBRARIES = {
     "CallbackHandler-1.0", "AceDB-3.0", "AceEvent-3.0", "AceTimer-3.0", "AceHook-3.0",
@@ -105,14 +140,14 @@ local function FilesLoaded()
     end
     -- the saved settings, and the settings panel (the TOC's last file)
     -- (and ProfileLayout.lua: a file an update adds loads only after a restart, not a /reload)
-    -- (Shared.lua, 7.1.10: without it Action Bars stops on its first lines)
+    -- (and Shared.lua: without it Action Bars stops on its first lines)
     return ns.db ~= nil and ns.SettingsPanel ~= nil and ns.profileLayoutLoaded == true and ns.ACTION_BAR_PREFIXES ~= nil
 end
 
 local function ShowMessage()
     -- (Locales may be among the files that didn't load)
     local L = ns.L or setmetatable({}, { __index = function(_, key) return key end })
-    print("|cffff4040FlareUI:|r " .. L["FlareUI's files didn't load completely. Restart the game. If this keeps happening, reinstall FlareUI."])
+    ns.Print(L["FlareUI's files didn't load completely. Restart the game. If this keeps happening, reinstall FlareUI."], true)
 end
 
 local loader = CreateFrame("Frame")

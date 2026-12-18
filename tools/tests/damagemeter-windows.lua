@@ -10,7 +10,7 @@ local saved, resetCount = {}, 0
 local visibility = { wanted = true }
 local function applyFont(frame, ...) frame:SetFont(...) end
 local ns = {
-    Dialogs = {}, ShowDialog = function() end,   -- (the Blizzard Visibility warning, 11-22)
+    Dialogs = {}, ShowDialog = function() end,
     modules = {}, L = setmetatable({}, { __index = function(_, key) return key end }),
     db = { profile = { damagemeter = db } }, ShortNumber = tostring, THREAT_MAX = 999,
     BORDER_COLOR = { r = 0.6, g = 0.5, b = 0.4, a = 1 },
@@ -44,8 +44,11 @@ function visibility:GetFadeOut() return "fast" end
 local media = { IsValid = function() return true end, Fetch = function(_, kind, name) return kind .. "/" .. name end }
 local edit = { callbacks = {}, SettingType = { Slider = 1 } }
 function edit:RegisterCallback(event, callback) self.callbacks[event] = callback end
-function edit:AddFrame(frame, moved) frame.testMoved = moved end
-function edit:AddFrameSettings(frame, settings) frame.testSettings = settings end
+function edit:AddFrame(frame, moved, _, name) frame.testMoved, frame.testName = moved, name end
+function edit:AddFrameSettings(frame, settings)
+    if type(settings) == "function" then settings = settings(frame) end -- builders, as the library builds them
+    frame.testSettings = settings
+end
 function edit:GetActiveLayoutName() return "Modern" end
 function env.LibStub(name)
     if name == "LibSharedMedia-3.0" then return media end
@@ -202,7 +205,7 @@ assert(not window.ScrollBar:IsMouseEnabled() and window.ScrollBar.Thumb:GetAlpha
 assert(select(2, scroll:GetPoint()) == window.FlareUI_DMSkin)
 assert(window.SettingsDropdown.FlareUI_Icon:GetTexture():find("DMSettings", 1, true))
 assert(not window.MinimizeButton:IsShown() and meterUI.loggedEvents.GROUP_LEFT)
--- (11-23, #163) only a name with Russian letters takes the Cyrillic twin; the row is reused, so a
+-- only a name with Russian letters takes the Cyrillic twin; the row is reused, so a
 -- new name picks again
 row:GetName():SetText("1. Tester")
 assert(not row:GetName():GetFont():find("Cyrillic/", 1, true) and row:GetStatusBar():GetStatusBarTexture():GetTexture() == "Bars/Custom")
@@ -226,6 +229,18 @@ assert(not settings.FlareUI_Icon.highlighted)
 local sample = meterUI.CreateSample(env.UIParent, "damage")
 local width, height = meterUI.DrawSample(sample, "damage")
 assert(width == 300 and height == 180 and sample.Timer:IsShown())
+-- a hovered settings row previews before it's picked, on a copy (Frame Style, Bar Texture...)
+do
+    local hovered = meterUI.SampleDb(db, { key = "dm.combatTimer", path = "damagemeter.combatTimer", value = false })
+    assert(hovered ~= db and hovered.combatTimer == false and db.combatTimer == true, "nothing saved")
+    assert(meterUI.SampleDb(db, { key = "dm.pullWarning", value = "line" }) == db, "no saved key to swap: the saved table")
+    ns.SettingsPreview = { activeSpec = { key = "dm.combatTimer", path = "damagemeter.combatTimer", value = false } }
+    meterUI.DrawSample(sample, "damage")
+    assert(not sample.Timer:IsShown() and db.combatTimer == true)
+    ns.SettingsPreview = nil
+    meterUI.DrawSample(sample, "damage")
+    assert(sample.Timer:IsShown())
+end
 assert(sample.DamageView.rows[1]:GetName():GetText():find("Pyroblastoise", 1, true))
 local damageRow = sample.DamageView.rows[1]
 assert(damageRow.Icon:IsShown() and damageRow:GetStatusBar():GetValue() == 1920000)
@@ -238,6 +253,21 @@ assert(damageRow:GetValue():GetText() == "1920000")
 meterUI.DrawSample(sample, "threat")
 assert(sample.ThreatView.frame:IsShown() and not sample.DamageView.frame:IsShown())
 assert(sample.ThreatView.rows[1]:GetValue():GetText():find("  104%", 1, true), "the tank's percent is its threat against second place")
+-- Pull Warning Sound: the pick goes to the shared player (Modules/Chat.lua), once as you near the pull
+do
+    local played, wasCombat = {}, ui.combat
+    ns.ALERT_SOUNDS = { raidwarning = "RAID_WARNING", whisper = "TELL_MESSAGE" }
+    ns.PlayAlertSound = function(pick) played[#played + 1] = pick end
+    ui.combat, db.threatPullSound = true, true
+    for _, case in ipairs({ { "whisper", "whisper" }, { nil, "raidwarning" }, { "gone", "raidwarning" } }) do
+        db.threatPullSoundKit, meterUI.pullWarned = case[1], nil
+        local n = #played
+        meterUI.DrawSample(sample, "threat")
+        meterUI.DrawSample(sample, "threat")
+        assert(#played == n + 1 and played[#played] == case[2], "once: " .. tostring(played[#played]))
+    end
+    ui.combat, db.threatPullSound, db.threatPullSoundKit, meterUI.pullWarned = wasCombat, nil, nil, nil
+end
 db.threatTankLead = false
 meterUI.DrawSample(sample, "threat")
 assert(sample.ThreatView.rows[1]:GetValue():GetText():find("  100%", 1, true))
@@ -261,7 +291,7 @@ env.WorldMapFrame = field(env.UIParent, "testMap")
 tick(0.25)
 assert(meter:GetAlpha() == 0.25)
 env.WorldMapFrame:Hide()
--- (11-29, Malkkav) shown by the pointer, it stays its Fade Delay after the pointer leaves, then fades
+-- shown by the pointer, it stays its Fade Delay after the pointer leaves, then fades
 visibility.delay = 2
 meter.mouseOver = true
 tick(0.25)
@@ -282,7 +312,7 @@ visibility.wanted = true
 ui:emit("GROUP_JOINED")
 tick(0.25)
 assert(meter:IsShown() and meter:GetAlpha() == 1)
--- Opacity (11-29): the meter shows at it, never under its Faded Opacity; the pointer brings it to Opacity too
+-- Opacity: the meter shows at it, never under its Faded Opacity; the pointer brings it to Opacity too
 visibility.max = 60
 meterUI:ApplyVisibility()
 tick(0.25)
@@ -302,6 +332,8 @@ meterUI:PLAYER_REGEN_ENABLED()
 ui:flushTimers()
 local solo = assert(env.FlareUI_ThreatMeter)
 assert(solo:IsShown() and solo:GetWidth() == 320 and solo:GetPoint() == "BOTTOMLEFT")
+-- one name for it: the Separate Window is the FlareUI Threat Window in Edit Mode
+assert(solo.testName == "FlareUI Threat Window", tostring(solo.testName))
 -- the meter's own Opacity reaches the separate threat window's parts (its own alpha is its Visibility's)
 do
     local threat, meter = env.FlareUI_ThreatMeter, env.DamageMeter
@@ -316,7 +348,7 @@ do
     meter:OnWindowAlphaChanged(was or 1)
     meter.windowAlpha = was
 end
--- (11-29, Malkkav) Beside the Meter: the meter itself splits, damage bars in the left half, the threat
+-- Beside the Meter: the meter itself splits, damage bars in the left half, the threat
 -- list in the right half, both shown; 7.1.5's glued window (threatWindow + threatBeside) becomes it once
 do
     local src = env.DamageMeterSessionWindow1
@@ -357,7 +389,7 @@ do
     fill.SetTexture = function(self, path) self.atlas = nil return set(self, path) end
     meterUI.KeepBarTexture(row)
     assert(not fill:GetAtlas() and fill:GetTexture() == "Bars/Custom")
-    -- (11-27) back to Blizzard: Blizzard's atlas, also when none was read off the bar
+    -- back to Blizzard: Blizzard's atlas, also when none was read off the bar
     bar.fuiAtlas = nil
     db.barTexture = ""
     meterUI.ApplyBarTexture(bar, db)
@@ -370,7 +402,12 @@ do
     db.barTexture = "Custom"
     meterUI.KeepBarTexture(row)
     assert(fill:GetTexture() == "Bars/Custom" and bar.fuiBarTexture == "Custom", "and back to the picked one")
-    -- (11-27 trial) each row's bar in FlareUI Thin over a dark fill; Blizzard's edge and shadow hidden
+    -- a row never styled before (a player joining) takes the choice when it is set up
+    bar.fuiBarTexture = nil
+    fill:SetAtlas("UI-HUD-CoolDownManager-Bar")
+    meterUI.KeepBarTexture(row)
+    assert(fill:GetTexture() == "Bars/Custom" and bar.fuiBarTexture == "Custom", "a new row gets the Bar Texture")
+    -- each row's bar in FlareUI Thin over a dark fill; Blizzard's edge and shadow hidden
     bar.Background = bar.Background or bar:CreateTexture()
     bar.BackgroundEdge = bar.BackgroundEdge or bar:CreateTexture()
     meterUI.KeepBarTexture(row)
@@ -388,7 +425,23 @@ do
     db.enabled = true
     meterUI.ApplyRowBorder(bar, db)
     assert(border:IsShown() and bar.BackgroundEdge:GetAlpha() == 0)
-    -- (11-27) class icons hidden: the bar starts on the list's edge, so its left end moves in by the border's reach
+    -- Blizzard's pinned own row is hidden whenever it shows: no Pin Your Bar option
+    do
+        local pinned = env.CreateFrame("Button", nil, window)
+        local savedGet = window.GetLocalPlayerEntry
+        window.GetLocalPlayerEntry = function() return pinned end
+        pinned:Show()
+        meterUI.HidePinned(window)
+        assert(not pinned:IsShown(), "no pinned row")
+        assert(db.pinOwnBar == nil, "no Pin Your Bar default")
+        db.enabled = false
+        pinned:Show()
+        meterUI.HidePinned(window)
+        assert(pinned:IsShown(), "module off: Blizzard's meter as it is")
+        db.enabled = true
+        window.GetLocalPlayerEntry = savedGet
+    end
+    -- class icons hidden: the bar starts on the list's edge, so its left end moves in by the border's reach
     local icons = false
     row.ShouldShowBarIcons = function() return icons end
     bar:ClearAllPoints()
@@ -400,8 +453,12 @@ do
     bar:ClearAllPoints()
     bar:SetPoint("LEFT", row, "LEFT", 0, 0)
     meterUI.KeepBarTexture(row)
-    assert(select(4, bar:GetPoint(1)) == 0, "with icons Blizzard's place stays")
-    -- (11-27) Thin style: the bar under the name starts the border's reach lower, clear of the text
+    -- with icons the bar starts clear of the icon's own border, on the icon's frame
+    do
+        local p, r, rp, x = bar:GetPoint(1)
+        assert(p == "LEFT" and r == row.Icon and rp == "RIGHT" and x == meterUI.ROW_BORDER.inset + 2, "room for the icon's border")
+    end
+    -- Thin style: the bar under the name starts the border's reach lower, clear of the text
     local oldEnum, nameText = env.Enum.DamageMeterStyle, row:CreateFontString()
     env.Enum.DamageMeterStyle = { Default = 0, Thin = 3 }
     local style = 3
@@ -415,7 +472,80 @@ do
         if p == "TOP" then found = r == nameText and rp == "BOTTOM" and y == -meterUI.ROW_BORDER.inset end
     end
     assert(found, "Thin: the bar's top moves down")
+    -- Blizzard's style set-up (the breakdown window runs it after Init) puts the bar's top back
+    -- on the name: the UpdateStyle hook moves it down again
+    do
+        local entry = env.CreateFrame("Button", nil, row:GetParent())
+        entry.UpdateStyle = function() end
+        entry.SetTextScale = function() end
+        entry.Init = function() end
+        entry.GetStatusBar = function() return bar end
+        meterUI.HookEntry(entry)
+        bar:ClearAllPoints()
+        bar:SetPoint("TOP", nameText, "BOTTOM", 0, 0)
+        entry.ShouldShowBarIcons, entry.GetStyle, entry.GetName = function() return true end, function() return 3 end, function() return nameText end
+        entry:UpdateStyle()
+        local moved
+        for i = 1, bar:GetNumPoints() do
+            local p, _, _, _, y = bar:GetPoint(i)
+            if p == "TOP" then moved = y == -meterUI.ROW_BORDER.inset end
+        end
+        assert(moved, "a style set-up keeps the Thin bar clear of the name")
+    end
     env.Enum.DamageMeterStyle, row.GetStyle, row.GetName, row.ShouldShowBarIcons = oldEnum, nil, nil, nil
+end
+-- the row's class / spec / spell icon wears FlareUI's square icon border while it shows a picture
+do
+    local holder = row.Icon
+    local tex = holder.Icon
+    local masks = {}
+    holder.fuiIcon = nil   -- (made by the row set-ups above, before the mask was watched)
+    tex.AddMaskTexture = function(_, m) masks[m] = true end
+    tex.RemoveMaskTexture = function(_, m) masks[m] = nil end
+    local icons = true
+    row.ShouldShowBarIcons = function() return icons end
+    tex:SetTexture(nil)
+    tex:SetAtlas(nil)
+    meterUI.RowIcon(row, db)
+    local p = assert(holder.fuiIcon, "an icon border")
+    assert(p.border:GetTexture() == meterUI.ROW_ICON.border and masks[p.mask], "the bevel art, the icon clipped to it")
+    assert(not p.frame:IsShown(), "no picture (a creature): no border")
+    tex:SetAtlas("classicon-paladin")
+    meterUI.RowIcon(row, db)
+    assert(p.frame:IsShown(), "a class icon: the border shows")
+    local _, _, _, x = tex:GetPoint(1)
+    assert(x and x > 0 and x < 2, "the icon sits a little in, under the bevel")
+    icons = false
+    meterUI.RowIcon(row, db)
+    assert(not p.frame:IsShown(), "icons off: no border")
+    icons = true
+    db.enabled = false
+    meterUI.RowIcon(row, db)
+    assert(not p.frame:IsShown() and not masks[p.mask], "module off: Blizzard's icon back")
+    assert(select(4, tex:GetPoint(1)) == nil or select(4, tex:GetPoint(1)) == 0, "the icon fills its frame again")
+    db.enabled = true
+    meterUI.RowIcon(row, db)
+    assert(p.frame:IsShown() and masks[p.mask], "and on again")
+    -- the icon follows the bar height; back to Blizzard's 24 px with the module off
+    meterUI.KeepIconSize(row, 36)
+    assert(holder:GetWidth() == 36 and holder:GetHeight() == 36, "a 36 px row: a 36 px icon")
+    assert(math.abs(select(4, tex:GetPoint(1)) - 36 * meterUI.ROW_ICON.inset) < 1e-6, "the inset follows the size")
+    db.enabled = false
+    meterUI.RowIcon(row, db)
+    assert(holder:GetWidth() == 24, "off: Blizzard's size")
+    db.enabled = true
+    -- (12-16) a row whose SetBarHeight wasn't heard takes the meter's bar height, not 24 px
+    local keptHeight, keptGet = row.fuiBarHeight, meter.GetBarHeight
+    row.fuiBarHeight = nil
+    meter.GetBarHeight = function() return 31 end
+    meterUI.RowIcon(row, db)
+    assert(holder:GetWidth() == 31 and holder:GetHeight() == 31, "no height heard: the meter's 31 px")
+    meter.GetBarHeight = function() return nil end
+    meterUI.RowIcon(row, db)
+    assert(holder:GetWidth() == 24, "nothing to read: Blizzard's 24 px")
+    row.fuiBarHeight, meter.GetBarHeight = keptHeight, keptGet
+    meterUI.RowIcon(row, db)
+    tex.AddMaskTexture, tex.RemoveMaskTexture, row.ShouldShowBarIcons = nil, nil, nil
 end
 -- pointing at the threat window counts as pointing at the meter while it shows and fades with it, and only then
 do
@@ -429,7 +559,7 @@ do
 end
 meterUI.AttachThreatWindow(false)
 assert(solo:GetParent():GetParent() == env.UIParent)
--- (11-24) on its own it is drawn whatever the meter's alpha, and held back only by its own
+-- on its own it is drawn whatever the meter's alpha, and held back only by its own
 do
     local driver = assert(ui:find(function(f) return f:IsEventRegistered("UNIT_THREAT_LIST_UPDATE") and f:GetScript("OnUpdate") end))
     local function redraw()
@@ -525,7 +655,7 @@ meterUI:CheckInstanceReset(true)
 assert(saved.meterInstance == 6 and resetCount == 2, "a reload keeps the meter")
 meterUI:GROUP_LEFT()
 assert(resetCount == 3)
--- (fedaygin 12-01) Auto Reset > Each Fight: a fight starting clears the meter; off by default
+-- Auto Reset > Each Fight: a fight starting clears the meter; off by default
 meterUI:PLAYER_REGEN_DISABLED()
 assert(resetCount == 3, "off: a fight keeps the meter")
 db.resetOnFight = true
@@ -533,7 +663,7 @@ meterUI:PLAYER_REGEN_DISABLED()
 assert(resetCount == 4, "each fight starts clean")
 db.resetOnFight = nil
 
--- (11-28, GitHub #227) Blizzard's own Visibility (Hidden / In a Group) and Transparency under 100%
+-- Blizzard's own Visibility (Hidden / In a Group) and Transparency under 100%
 -- (its Modern preset sets 50) both get in the way: the check names each, and the warning shows once
 do
     env.Enum = env.Enum or {}
@@ -561,7 +691,7 @@ do
     if shown == 1 then assert(ns.Dialogs.FLAREUI_METER_VISIBILITY.text:find("Transparency: 100%", 1, true)) end
     ns.ShowDialog, meter.visibility, meter.windowAlpha = oldShow, oldVisibility, oldAlpha
 end
--- (12-01 audit DM-1 / DM-2) threat: an event the game can't compare (nil) may be the shown mob's; a member whose
+-- threat: an event the game can't compare (nil) may be the shown mob's; a member whose
 -- values are hidden is left out and the rest still listed, "hidden" only when nobody can be read
 do
     local isUnit, exists, detailed, inRaid, sub = env.UnitIsUnit, env.UnitExists, env.UnitDetailedThreatSituation, env.IsInRaid, env.GetNumSubgroupMembers
@@ -597,7 +727,7 @@ do
     env.UnitIsUnit, env.UnitExists, env.UnitDetailedThreatSituation, env.IsInRaid, env.GetNumSubgroupMembers = isUnit, exists, detailed, inRaid, sub
     env.canaccessvalue, env.canaccessallvalues = access, accessAll
 end
--- (Shuuberg 12-01) a pooled row no refresh reached gets the Bar Texture when the list hands it out again
+-- a pooled row no refresh reached gets the Bar Texture when the list hands it out again
 do
     local watched = {}
     env.ScrollUtil = { AddAcquiredFrameCallback = function(box, callback, owner)

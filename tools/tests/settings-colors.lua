@@ -81,13 +81,13 @@ end
 local range = colorRow("range")
 assert(window:IsShown() and window.sub:GetText() == "Action Bars" and range.hex:GetText():find("75%", 1, true))
 assert(ui:find(function(w) return w.painted == "range" and w:IsVisible() end), "the live preview paints the out-of-range sample")
-choosePalette("Disabled")
+choosePalette("Range Check Off")
 assert(ab.palette == "disabled" and not window.reset:IsShown())
 range:Click()
 assert(picker.info.hasOpacity and picker.info.opacity == 0.75)
 picker.info.swatchFunc()
 assert(ab.palette == "custom" and ab.customBase == "flareui" and ab.custom.range[4] == 0.5 and range.own:IsShown(),
-    "changing a color switches from Disabled to a custom palette with opacity")
+    "changing a color switches from Range Check Off to a custom palette with opacity")
 assert(range.hex:GetText():find("50%", 1, true) and window.reset:IsShown())
 picker.info.cancelFunc()
 assert(ab.custom.range == nil and not range.own:IsShown(), "canceling the game color picker removes the candidate")
@@ -134,6 +134,23 @@ open("rb")
 assert(colorRow("swingMain").label:GetText() == "Main-Hand Swing")
 open("xp")
 assert(colorRow("quest").label:GetText() == "Quest XP")
+-- the rows are reused: opening again (or another kind) makes no new ones, and only this kind's show
+do
+    local made = 0
+    local create = E.CreateFrame
+    E.CreateFrame = function(...) made = made + 1 return create(...) end
+    window:Hide()
+    open("xp")
+    open("ab")
+    open("xp")
+    E.CreateFrame = create
+    assert(made == 0, "reopening Pick Your Colours makes no new rows")
+    local shown = 0
+    for _, row in ipairs(window.rowPool) do if row:IsShown() then shown = shown + 1 end end
+    local listed = 0
+    for _, row in ipairs(window.rows) do if row.key then listed = listed + 1 end end
+    assert(shown == listed and colorRow("quest").label:GetText() == "Quest XP", "only the open kind's rows show")
+end
 open("np")
 local offtank = colorRow("offtank")
 assert(offtank.label:GetText() == "Another Tank Has It")
@@ -148,5 +165,30 @@ window.apply:Click()
 open("cdm")
 assert(colorRow("bar").label:GetText() == "Bar" and #window.palette:OpenMenu().entries == 2)
 window.apply:Click()
+
+-- the Gamepad UI: a row opens FlareUI's own list, never Blizzard's colour picker (it taints the controller's focus)
+do
+    local wasPad, wasNav = ns.IsGamepadUI, ns.PadNav
+    local listed
+    ns.IsGamepadUI = function() return true end
+    ns.PadNav = { OpenList = function(owner, entries) listed = { owner = owner, entries = entries } end }
+    E.RAID_CLASS_COLORS = { MAGE = { r = 0.25, g = 0.78, b = 0.92 } }
+    E.LOCALIZED_CLASS_NAMES_MALE = { MAGE = "Mage" }
+    picker:Hide()
+    picker.info = nil
+    open("ab")
+    range = colorRow("range")
+    range:Click()
+    assert(not picker:IsShown() and picker.info == nil, "Blizzard's picker stays closed")
+    assert(listed and listed.owner == range and listed.entries[1].checked(), "the list, the palette's own picked")
+    local mage = listed.entries[3]
+    assert(mage.text == "Mage")
+    mage.pick()
+    assert(ab.custom.range[1] == 0.25 and ab.custom.range[4] == 0.75 and mage.checked(), "a class colour, the strength kept")
+    listed.entries[1].pick()
+    assert(ab.custom.range == nil, "the palette's own again")
+    window.apply:Click()
+    ns.IsGamepadUI, ns.PadNav = wasPad, wasNav
+end
 
 print("PASS: color palettes, opacity, cancel, discard, apply and live samples")

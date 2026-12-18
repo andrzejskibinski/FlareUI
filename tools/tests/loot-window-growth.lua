@@ -32,7 +32,7 @@ local ns = {
     modules = {},
     db = { profile = { tweaks = tweaks } },
     BORDER_COLOR = { r = 1, g = 1, b = 1, a = 1 },
-    SetFontFamily = function() end, SetFont = function() end, ApplyShadow = function() end,
+    SetFontFamily = function() end, SeedFont = function() end, SetFont = function() end, ApplyShadow = function() end,
     GetFontPath = function() return 'font' end, BorderEdgeSize = function() return 8 end,
     GLOBAL_FONT = 'font',
     IsGamepadUI = function() return false end, IsMasterLooter = function() return false end,
@@ -102,7 +102,7 @@ spot = anchor()
 assert(spot == 'BOTTOMLEFT BOTTOMLEFT', 'Up on open: ' .. spot)
 
 -- a header drag saves the spot by the window's growing edge. HOLDER_H = 34 + 48 + 8 = 90; the spot's
--- point is RIGHT (the default, 11-27) on a 1000 x 800 screen, so x = holder right (100 + 260) - 1000 and
+-- point is RIGHT (the default) on a 1000 x 800 screen, so x = holder right (100 + 260) - 1000 and
 -- y = holder top - 45 - 400.
 win.GetLeft = function() return 100 end
 win.GetTop = function() return 600 end

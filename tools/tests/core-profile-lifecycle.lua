@@ -28,7 +28,7 @@ local ns = {
     L = setmetatable({}, { __index = function(_, key) return key end }),
     LoadedLocale = function() return "frFR" end,
     GameFonts = { OnLoad = function() error("font load failed") end },
-    ShowDialog = function(key, _, data) dialogs[#dialogs + 1] = { key = key, data = data } end,
+    ShowDialog = function(key, message, data) dialogs[#dialogs + 1] = { key = key, message = message, data = data } end,
 }
 local function load(path)
     ui:load(path, ns)
@@ -63,11 +63,13 @@ local old = {
 env.FlareUI_DB = old
 env.FlareUI2_DB = { global = { useGameLanguage = false, textScale = 1.5, whatsNewSeen = "6.0" } }
 load("Import.lua")
+local ImportOldSettings = ns.ImportOldSettings
 load("ProfileLayout.lua")
 
 ui:emit("ADDON_LOADED", "OtherAddon")
 assert(ns.db == nil, "The database waits for FlareUI's load event")
 ui:emit("ADDON_LOADED", "FlareUI")
+assert(ns.ImportOldSettings == nil and ns.NewPlayerDefaults == nil and ns.OLD_DEFAULTS_V2 == nil, "the one-time import code is let go once it has run")
 local saved = ns.db.sv
 local imported = saved.profiles.Imported
 assert(saved.imported == "1.x" and saved.profiles.Broken == nil)
@@ -83,7 +85,7 @@ assert(imported.objectivetracker.frameStyle == "flareui")
 assert(saved.profiles.Another.chat.visibility == "interactions")
 assert(saved.profiles.Another.chat.fadeSpeed == "slow" and saved.profiles.Another.chat.autoHideDelay == 30)
 assert(ns.db.global.language == "frFR" and ns.TEXT_SCALE == 1.5)
--- the loot window as it was: grows down, the first item on top (PR #181)
+-- the loot window as it was: grows down, the first item on top
 assert(ns.db.profile.tweaks.lootWindowGrowth == "down" and ns.db.profile.tweaks.lootWindowOrder == "top")
 assert(#errors == 1 and errors[1]:find("font load failed", 1, true))
 assert(ns.CastGlowDefault() == false and ns.CastGlowOn(true) and not ns.CastGlowOn(false))
@@ -118,7 +120,7 @@ ns.ErrorsCommand()
 assert(logTitle == "FlareUI caught errors" and logText:find("7.0.4 | build 12345 | enUS | MAGE 34", 1, true))
 ns.ErrorsCommand("clear")
 assert(ns.db.global.errors == nil)
--- what the game refused in FlareUI's name is in the log too (11-23)
+-- what the game refused in FlareUI's name is in the log too
 env.debugstack = function() return "[C]: in function 'UseAction'\n" .. string.rep("long ", 400) end
 ui:emit("ADDON_ACTION_FORBIDDEN", "OtherAddon", "UseAction()")
 assert(ns.db.global.errors == nil, "another addon's is its own")
@@ -135,7 +137,7 @@ ui.combat = false
 assert(#blocked == 2 and blocked[2]:find("action blocked | Frame:Hide(), in a fight", 1, true))
 ui:emit("ADDON_ACTION_BLOCKED", "FlareUI", "hidden-guid")
 assert(#blocked == 3 and blocked[3]:find("action blocked | ?, no fight", 1, true), "a value it can't read")
--- (12-01) menu divider and title lines are left out while the Combat restriction is on: Blizzard's navigation
+-- menu divider and title lines are left out while the Combat restriction is on: Blizzard's navigation
 -- mark on them is refused in a fight and prints "Interface action failed"; the entries are unaffected
 do
     local api, enum, active = env.C_RestrictedActions, env.Enum, false
@@ -149,7 +151,7 @@ do
     assert(ns.MenuDivider(root) == nil and ns.MenuTitle(root, "Contacts") == nil and #made == 2, "in a fight: no lines")
     env.C_RestrictedActions, env.Enum = api, enum
 end
--- (12-01) blamed on another addon, with FlareUI's code on the stack: logged, the blame noted; without it: not ours
+-- blamed on another addon, with FlareUI's code on the stack: logged, the blame noted; without it: not ours
 do
     local stack = env.debugstack
     env.debugstack = function() return "[Interface/AddOns/FlareUI/Modules/Chat.lua]:1764: in function 'OpenContextMenu'" end
@@ -158,6 +160,9 @@ do
     env.debugstack = function() return "[Interface/AddOns/OtherAddon/Main.lua]:3: in main chunk" end
     ui:emit("ADDON_ACTION_BLOCKED", "OtherAddon", "Other:Thing()")
     assert(#blocked == 4, "another addon's block, FlareUI nowhere on the stack: not logged")
+    -- a refused item use from the bags is logged whoever is blamed
+    ui:emit("ADDON_ACTION_BLOCKED", "OtherAddon", "C_Container.UseContainerItem()")
+    assert(#blocked == 5 and blocked[5]:find("UseContainerItem() (blamed on OtherAddon)", 1, true), blocked[5])
     env.debugstack = stack
 end
 ns.ErrorsCommand("clear")
@@ -177,9 +182,18 @@ do
     assert(text:find("bagSetupDirty by FlareUI", 1, true), text)
     env.issecurevariable = function() return true end
     assert(ns.BlockedLog.Insecure() == "")
+    -- an unsized bag window is never walked (that would write its size from FlareUI)
+    local walked = false
+    env.ContainerFrame1 = { EnumerateValidItems = function() walked = true return ipairs({}) end }
+    ns.BlockedLog.Insecure()
+    assert(not walked, "an unsized window is left alone")
+    env.ContainerFrame1.size = 16
+    ns.BlockedLog.Insecure()
+    assert(walked, "a sized one is read")
     env.issecurevariable, env.ContainerFrameSettingsManager, env.ContainerFrameCombinedBags = secure, nil, nil
+    env.ContainerFrame1 = nil
 end
--- (11-24) the bank's type, the bags' own flags and the bag menu too
+-- the bank's type, the bags' own flags and the bag menu too
 do
     local secure = env.issecurevariable
     local flags, portrait, panel = { [1] = 2 }, {}, {}
@@ -248,7 +262,7 @@ elsewhere.target = { x = 40 }
 env.LibStub("FlareEditMode").onAnyMove("Elsewhere")
 assert(ns.HomeLayout() == "Elsewhere" and ns.db.profile.homeLayoutPrev == "Home")
 assert(ns.LayoutHome(stores, "Elsewhere").player.x == 10, "A moved frame should keep other frames' old spots")
--- (11-24) a third layout keeps every spot the home or an earlier home has, the newest first
+-- a third layout keeps every spot the home or an earlier home has, the newest first
 local blank = ns.LayoutHome(stores, "Blank")
 assert(blank.target.x == 40 and blank.player.x == 10 and blank.nothing == nil and blank.values == nil and next(blank) == nil)
 blank.focus = { x = 70 }
@@ -273,6 +287,29 @@ ns.SetLayoutPlateScale(stores, "Elsewhere", "target", plate, 1.4)
 assert(plate.plateScaleBase == 0.9 and plate.plateScale == 1.4)
 assert(ns.ApplyLayoutPlateScale(stores, "Home", "target", plate) and plate.plateScale == 0.9)
 assert(not ns.ApplyLayoutPlateScale(stores, "Home", "target", plate))
+-- (12-17, vyf) Width and Height per layout, as Blizzard keeps sizes: the base is what the frame had before,
+-- a layout with no size of its own goes back to it, and an unset size goes back to unset (the default)
+do
+    local unit = { width = 200 }
+    ns.SetLayoutSize(stores, "Elsewhere", "player:width", unit, "width", 260)
+    ns.SetLayoutSize(stores, "Elsewhere", "player:height", unit, "height", 50)
+    assert(unit.width == 260 and unit.height == 50 and unit.sizeBase.width == 200 and unit.sizeBase.height == "default")
+    local fields = { "width", "height", "castHeight" }
+    assert(ns.ApplyLayoutSizes(stores, "Home", "player:", unit, fields) and unit.width == 200 and unit.height == nil,
+        "another layout keeps the old size")
+    assert(not ns.ApplyLayoutSizes(stores, "Home", "player:", unit, fields), "nothing changed: no relayout")
+    ns.SetLayoutSize(stores, "Home", "player:width", unit, "width", 180)
+    assert(unit.sizeBase.width == 200, "the base is kept once")
+    assert(ns.ApplyLayoutSizes(stores, "Elsewhere", "player:", unit, fields) and unit.width == 260 and unit.height == 50)
+    assert(ns.ApplyLayoutSizes(stores, "Home", "player:", unit, fields) and unit.width == 180 and unit.height == nil)
+    -- never resized: nothing to apply, nothing changes
+    local untouched = { width = 120 }
+    assert(not ns.ApplyLayoutSizes(stores, "Elsewhere", "target:", untouched, fields) and untouched.width == 120)
+    -- no layout store (a settings preview): the value only
+    local loose = {}
+    ns.SetLayoutSize(nil, nil, "x", loose, "width", 90)
+    assert(loose.width == 90 and loose.sizeBase == nil)
+end
 
 env.Enum = { EditModeLayoutType = { Account = 0, Character = 1 } }
 env.CreateFrame("Frame", "EditModeManagerFrame", env.UIParent)
@@ -305,7 +342,7 @@ ns.CharDB().offerLayout = true
 ui:emit("EDIT_MODE_LAYOUTS_UPDATED")
 ui:flushTimers()
 assert(dialogs[#dialogs].key == "FLAREUI_PROFILE_LAYOUT_MISSING")
--- (12-01 audit CO-1) a home layout made for the other input mode is never switched to: Blizzard's menu greys it
+-- a home layout made for the other input mode is never switched to: Blizzard's menu greys it
 do
     env.Enum.InputDeviceInterfaceType = { Mkb = 0, Gamepad = 1 }
     local layouts = env.EditModeManagerFrame.layoutInfo.layouts
@@ -328,13 +365,13 @@ end
 
 ns.db:SetProfile("Another")
 assert(ns.CharDB().profileName == "Another" and ns.CharDB().offerLayout)
-assert(dialogs[#dialogs].key == "FLAREUI_RELOAD")
+assert(dialogs[#dialogs].key == "FLAREUI_RELOAD_PROFILE" and dialogs[#dialogs].message == "Another", "a switch names the new profile")
 ns.CharDB().forcedCVars = { autoLootDefault = "0" }
 ns.db.global.hiddenBubbles = true
 ns.db.global.unrelated = true
 ns.db.global.nameplateZoomBackup, ns.db.global.uiScaleBack, ns.db.global.padStickKeysRestore = { a = 1 }, { use = "1" }, "1"
 ns.reloading = true
--- (GitHub #212) Reset Profile resets only the profile in use; Reset FlareUI says it reaches every character
+-- Reset Profile resets only the profile in use; Reset FlareUI says it reaches every character
 ns.db.profile.resetMarker = true
 ns.db.sv.profiles.OtherProfile = { otherMarker = true }
 assert(ns.Dialogs.FLAREUI_RESET_PROFILE.reloads and ns.Dialogs.FLAREUI_RESET_PROFILE.text:find("%s", 1, true))
@@ -362,10 +399,34 @@ assert(messages[#messages]:find("Restart the game", 1, true))
 -- Invalid pre-2.0 saved data is marked and logged once, so it does not repeatedly interrupt startup.
 env.FlareUI2_DB = nil
 env.FlareUI_DB = { profiles = true }
-ns.ImportOldSettings(ns.defaults)
+ImportOldSettings(ns.defaults)
 local failedImport = env.FlareUI2_DB
 assert(failedImport.imported:find("^failed:") and #failedImport.global.errors == 1)
-ns.ImportOldSettings(ns.defaults)
+ImportOldSettings(ns.defaults)
 assert(#failedImport.global.errors == 1)
+
+-- item tooltips open away from the nearer screen edge, as Blizzard's bag buttons
+do
+    local screen = env.GetScreenWidth
+    env.GetScreenWidth = function() return 1000 end
+    local owner = env.CreateFrame("Frame", nil, env.UIParent)
+    owner.GetRight = function() return 900 end
+    assert(ns.ItemTipAnchor(owner) == "ANCHOR_LEFT", "right half: opens left")
+    owner.GetRight = function() return 300 end
+    assert(ns.ItemTipAnchor(owner) == "ANCHOR_RIGHT", "left half: opens right")
+    assert(ns.ItemTipAnchor(nil) == "ANCHOR_RIGHT")
+    env.GetScreenWidth = screen
+end
+
+-- Quest Complete Sound starts Off
+assert(ns.defaults.profile.objectivetracker.completeSound == "off")
+-- the new action bar switches start off; Show Casting Animations (Blizzard's look) on; Cooldown Numbers Automatic
+do
+    local ab = ns.defaults.profile.actionbars
+    assert(ab.flashReady == false and ab.showSpellRank == false and ab.rightClickSelfCast == false)
+    assert(ab.castAnimations == true and ab.cooldownFont.size == 0)
+    -- Clean Keybinds on (Malkkav 12-14): saves from before it existed keep their short keys
+    assert(ab.cleanHotkeys == true)
+end
 
 print("PASS: startup, legacy imports, profile changes, Edit Mode layouts and error handling")

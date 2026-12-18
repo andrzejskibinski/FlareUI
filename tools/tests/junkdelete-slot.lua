@@ -26,6 +26,8 @@ local env = setmetatable({
     C_Item = {
         GetItemInfoInstant = function() return 100 end,
         GetItemMaxStackSizeByID = function() return 1 end,
+        -- (the loot sells for 5: worth more than the grey)
+        GetItemInfo = function(id) if id == 100 then return nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, 5 end end,
     },
     C_Container = {
         GetContainerNumFreeSlots = function() return 0, 0 end,
@@ -38,7 +40,8 @@ local env = setmetatable({
     },
 }, { __index = _G })
 
-local ns = { L = setmetatable({}, { __index = function(_, k) return k end }), db = { profile = { tweaks = tweaks } } }
+local ns = { L = setmetatable({}, { __index = function(_, k) return k end }), db = { profile = { tweaks = tweaks } },
+    Print = function(text) env.print(text) end }
 setfenv(assert(loadfile('Modules/JunkDelete.lua')), env)('FlareUI', ns)
 
 local function reset() pickups, deletes, cursorItem = 0, 0, nil end

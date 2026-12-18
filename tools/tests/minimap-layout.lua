@@ -237,6 +237,8 @@ env.C_AddOns.GetAddOnMetadata = function(name) return name end
     end
     ui:load("Modules/Minimap.lua", ns)
     local minimap = ns.Minimap
+    -- (what an addon placing its button at its own ADDON_LOADED, or in a login callback, reads)
+    case.shapeBeforeInit = env.GetMinimapShape()
     assert(not minimap:SetMapFaded(true))
     minimap:Init()
     case:loadAddon("Blizzard_TimeManager")
@@ -258,12 +260,69 @@ end
 local square = setup("square")
 local ui, minimap, map, db, cluster = square.ui, square.minimap, square.map, square.db, square.cluster
 local env, bar, surface = ui.env, square.bar, square.surface
--- the Info Bar's values are white, as Blizzard's money and bag numbers (11-23)
+-- (12-16 audit) M5: a refresh with nothing changed writes no size or point on the map
+do
+    minimap:Refresh()
+    local writes, wasSize, wasClear = 0, map.SetSize, map.ClearAllPoints
+    map.SetSize = function(...) writes = writes + 1 return wasSize(...) end
+    map.ClearAllPoints = function(...) writes = writes + 1 return wasClear(...) end
+    minimap:Refresh()
+    map.SetSize, map.ClearAllPoints = wasSize, wasClear
+    assert(writes == 0, "unchanged map not rewritten: " .. writes)
+end
+-- M3 / M4: addons loading in a row pull the buttons in once, after a short wait; one pass reads the
+-- button list once for the packed row, not once per button
+do
+    local lib = env.LibStub("LibDBIcon-1.0")
+    local reads, wasList = 0, lib.GetButtonList
+    lib.GetButtonList = function(...) reads = reads + 1 return wasList(...) end
+    ui:emit("ADDON_LOADED", "A") ui:emit("ADDON_LOADED", "B") ui:emit("ADDON_LOADED", "C")
+    assert(reads == 0, "no pull straight away")
+    ui:flushTimers()
+    local afterPull = reads
+    assert(afterPull > 0, "pulled in once the addons loaded")
+    reads = 0
+    minimap.PlaceAllButtons()
+    assert(reads <= 2 and minimap.stackOrder == nil and not minimap.stackPassing, "one list read for the row: " .. reads)
+    lib.GetButtonList = wasList
+end
+-- M6: a key press that leaves Shift and Ctrl as they were (Alt, a repeat) walks no icons
+do
+    local walks, wasUpdate = 0, minimap.Moves.UpdateHandles
+    minimap.Moves.UpdateHandles = function(...) walks = walks + 1 return wasUpdate(...) end
+    ui:emit("MODIFIER_STATE_CHANGED", "LALT", 1)
+    ui:emit("MODIFIER_STATE_CHANGED", "LALT", 0)
+    assert(walks <= 1, "Alt walks the icons at most once: " .. walks)
+    local wasShift = env.IsShiftKeyDown
+    env.IsShiftKeyDown = function() return true end
+    walks = 0
+    ui:emit("MODIFIER_STATE_CHANGED", "LSHIFT", 1)
+    assert(walks == 1, "Shift walks them")
+    env.IsShiftKeyDown = wasShift
+    ui:emit("MODIFIER_STATE_CHANGED", "LSHIFT", 0)
+    minimap.Moves.UpdateHandles = wasUpdate
+end
+-- M11: the clock is measured only when its text changed
+do
+    local ticker = env.TimeManagerClockTicker
+    local measures, wasWidth = 0, ticker.GetUnboundedStringWidth
+    ticker.GetUnboundedStringWidth = function(...) measures = measures + 1 return wasWidth(...) end
+    ticker:SetText("12:00")
+    env.TimeManagerClockButton_Update()
+    measures = 0
+    env.TimeManagerClockButton_Update()
+    assert(measures == 0, "same text, no measure")
+    ticker:SetText("12:01")
+    env.TimeManagerClockButton_Update()
+    assert(measures == 1, "new text measured")
+    ticker.GetUnboundedStringWidth = wasWidth
+end
+-- the Info Bar's values are white, as Blizzard's money and bag numbers
 for fs in pairs(minimap.infoTexts) do
     local r, g, b = fs:GetTextColor()
     assert(r == 1 and g == 1 and b == 1, "Info Bar text is white")
 end
--- no "how to move" line in the icons' tooltips (11-23): the hint is gone
+-- no "how to move" line in the icons' tooltips: the hint is gone
 assert(minimap.Moves.AddHint == nil and minimap.Moves.hinted == nil)
 assert(minimap.IsSquare() and map:GetWidth() == 243 and minimap.Frame:GetWidth() == 248)
 assert(map:GetHeight() == map:GetWidth() and map.mask == minimap.SquareMask())
@@ -271,9 +330,33 @@ assert(map.questRing == 0 and map.taskRing == 0 and map.archRing == 0 and env.Ge
 assert(not env.GetCVarBool("rotateMinimap") and not env.MinimapCompassTexture:IsShown())
 assert(cluster:GetScale() == 1.25 and cluster:GetWidth() == 260)
 assert(square.libButton:GetParent() == minimap.ButtonHolder and square.pin:GetFrameStrata() == "BACKGROUND")
+-- HidingBar finds only the map's own children: while it collects, buttons stay on the map
+do
+    local lib = square.libButton
+    local function Lift() lib:SetParent(map); minimap.LiftMapButtons() return lib:GetParent() end
+    env.HidingBarAddon = { pConfig = {} }
+    assert(Lift() == map, "HidingBar collecting: the button stays for it")
+    env.HidingBarAddon.pConfig.grabMinimap = false
+    assert(Lift() == minimap.ButtonHolder, "HidingBar not collecting minimap buttons: lifted as before")
+    env.HidingBarAddon = nil
+    local enableState = env.C_AddOns.GetAddOnEnableState
+    env.UnitName = env.UnitName or function() return "Tester" end
+    env.C_AddOns.GetAddOnEnableState = function(name) return name == "HidingBar" and 2 or 0 end
+    assert(Lift() == map, "HidingBar enabled but not loaded yet: left for it")
+    env.C_AddOns.GetAddOnEnableState = function() return 0 end
+    assert(Lift() == minimap.ButtonHolder, "no HidingBar: lifted")
+    env.C_AddOns.GetAddOnEnableState = enableState
+    -- an error in one pass (another addon's broken button) is reported, and the next pass still runs
+    local setParent = lib.SetParent
+    lib:SetParent(map)
+    lib.SetParent = function() error("broken button") end
+    assert(not pcall(minimap.LiftMapButtons), "the error is reported")
+    lib.SetParent = setParent
+    assert(Lift() == minimap.ButtonHolder, "the next pass is not blocked")
+end
 assert(square.fitEditMode() == minimap.Frame and minimap.SquareBorder().edge == 16)
 assert(env.ObjectiveTrackerFrame:GetScale() == (248 - 3) * 1.25 / 288)
--- (11-29) Scale: FlareUI's own slider in 5% steps, per Edit Mode layout; Blizzard's Size until it moves
+-- Scale: FlareUI's own slider in 5% steps, per Edit Mode layout; Blizzard's Size until it moves
 do
     local scaleRow
     for _, row in ipairs(square.editRows) do if row.name == "Scale" then scaleRow = row end end
@@ -288,7 +371,7 @@ do
     minimap:UpdateLayout()
     assert(cluster:GetScale() == 1.25)
 end
--- (Malibu Ken 12-01) Map Size: the map grows inside its border; the border keeps its edge and the scale stays
+-- Map Size: the map grows inside its border; the border keeps its edge and the scale stays
 do
     local sizeRow
     for _, row in ipairs(square.editRows) do if row.name == "Map Size" then sizeRow = row end end
@@ -320,13 +403,16 @@ assert(bar:GetAlpha() == 0 and cluster.MinimapContainer.PlayerCoords:GetAlpha() 
 cluster.mouseOver = true
 cluster:RunScript("OnEnter")
 assert(bar:GetAlpha() == 1 and bar.Plates[1]:IsShown() and not bar.Plates[2]:IsShown())
--- (deroostr 11-27) Addon Buttons Only on Mouseover: the buttons on the edge see-through until you point at
+-- Addon Buttons Only on Mouseover: the buttons on the edge see-through until you point at
 -- the map, and back for good when it's off
 do
     db.buttonsHover = true
     cluster.mouseOver = false
     minimap:Refresh()
     assert(square.libButton:GetAlpha() == 0, "hidden while the pointer is away")
+    -- its addon showing it again itself (Geared Forever after a reload, rudy 12-15): still hidden
+    square.libButton:SetAlpha(1)
+    assert(square.libButton:GetAlpha() == 0, "an addon's own SetAlpha doesn't bring it back")
     cluster.mouseOver = true
     cluster:RunScript("OnEnter")
     assert(square.libButton:GetAlpha() == 1, "shown while pointing at the map")
@@ -376,6 +462,14 @@ do
     lines, title = {}, nil
     bar.Hovers[2]:RunScript("OnEnter")
     assert(table.concat(lines, ";") == "Cy1=Loch Modan;Cy3=Loch Modan")
+    -- a zone matching yours shows green, the others grey
+    local zoneColours = {}
+    tip.AddDoubleLine = function(_, left, right, _, _, _, zr, zg) zoneColours[#zoneColours + 1] = right .. ":" .. zr .. "," .. zg end
+    env.GetRealZoneText = function() return "Westfall" end
+    bar.Hovers[1]:RunScript("OnEnter")
+    assert(table.concat(zoneColours, ";") == "Duskwood:0.7,0.7;Westfall:0.3,1", table.concat(zoneColours, ";"))
+    tip.AddDoubleLine = function(_, left, right) lines[#lines + 1] = left .. "=" .. right end
+    env.GetRealZoneText = nil
     inGuild, lines = false, {}
     bar.Hovers[2]:RunScript("OnEnter")
     ui:emit("PLAYER_GUILD_UPDATE")
@@ -413,6 +507,16 @@ do
     shards = 12
     ui:emit("BAG_UPDATE_DELAYED")
     assert(square:barText("|TShard:0|t |cffffffff12|r"), "shards counted")
+    -- (12-16, M7) a bag event redraws only the cells that listen to it: the gold cell is not read again
+    db.infoBar.left = "gold"
+    minimap:Refresh()
+    local reads, wasMoney = 0, env.GetMoney
+    env.GetMoney = function() reads = reads + 1 return wasMoney() end
+    ui:emit("BAG_UPDATE_DELAYED")
+    assert(reads == 0, "gold not refilled by a bag event")
+    ui:emit("PLAYER_MONEY")
+    assert(reads == 1, "gold refilled by its own event")
+    env.GetMoney = wasMoney
     db.infoBar.left, db.infoBar.center, db.infoBar.right = unpack(saved)
     minimap:Refresh()
 end
@@ -447,7 +551,7 @@ assert(bar:GetAlpha() == 0)
 db.squareHeader = "art"
 minimap:Refresh()
 assert(minimap.Frame:GetWidth() == 244 and map:GetWidth() == 236 and map.mask:find("WHITE8X8", 1, true))
--- (11-25) the title bar: the terrain starts under it, and the frame grows as much at its bottom only
+-- the title bar: the terrain starts under it, and the frame grows as much at its bottom only
 do
     local function centre(region) local _, _, _, _, y = region:GetPoint(1) return y end
     local top, bottom = centre(minimap.Frame) + minimap.Frame:GetHeight() / 2, centre(minimap.Frame) - minimap.Frame:GetHeight() / 2
@@ -462,7 +566,7 @@ minimap:Refresh()
 assert(minimap.SquareBorder().edge == 8 and minimap.Frame:GetWidth() == 250 and map:GetWidth() == 243)
 assert(minimap.TitleRoom() == 0, "only the Header border has a title bar")
 assert(minimap.BorderAbove.Flare:IsShown() and minimap.BorderAbove.Flare:GetBackdrop().edgeSize == 8)
--- Border: None (11-29): Thin's layout, no edge, square corners, no bronze
+-- Border: None: Thin's layout, no edge, square corners, no bronze
 do
     local thinMask = minimap.SquareMask()
     db.squareBorder = "none"
@@ -485,7 +589,7 @@ minimap:SetIconsFaded(true)
 assert(map.iconScale == 0)
 minimap:SetIconsFaded(false)
 assert(map.iconScale == 1)
--- (11-24) Edit Mode's Icon Size comes back, and a layout applied while faded draws nothing
+-- Edit Mode's Icon Size comes back, and a layout applied while faded draws nothing
 env.Enum.EditModeMinimapSetting.IconScale = 9
 minimap:SetIconsFaded(true)
 cluster:SetIconScale(1.5)
@@ -494,7 +598,7 @@ minimap:SetIconsFaded(false)
 assert(map.iconScale == 1.25)
 env.Enum.EditModeMinimapSetting.IconScale = nil
 
--- (11-24) it takes clicks, never the hover: the pointer's focus stays the map's
+-- it takes clicks, never the hover: the pointer's focus stays the map's
 assert(surface.clickEnabled == true and surface.motionEnabled == false, "clicks without hover")
 assert(surface.wheelEnabled and #surface.passThrough == 2)
 surface:RunScript("OnMouseWheel", 1)
@@ -511,6 +615,20 @@ assert(#surface.passThrough == 4 and surface.passThrough[3] == "LeftButton")
 map.ping = nil
 surface:RunScript("OnMouseUp", "LeftButton")
 assert(not map.ping, "battlegrounds leave pings to Blizzard")
+-- a dungeon too: PingLocation is blocked for addons in any instance (Archy 12-15)
+ui.pvp = false
+local inInstance = env.IsInInstance
+env.IsInInstance = function() return true, "party" end
+ui:emit("ZONE_CHANGED_NEW_AREA")
+surface:RunScript("OnMouseUp", "LeftButton")
+assert(not map.ping and surface.passThrough[3] == "LeftButton", "dungeons leave pings to Blizzard")
+env.IsInInstance = inInstance
+ui:emit("ZONE_CHANGED_NEW_AREA")
+surface:RunScript("OnMouseUp", "LeftButton")
+assert(map.ping, "the open world pings again")
+map.ping = nil
+ui.pvp = true
+ui:emit("ZONE_CHANGED_NEW_AREA")
 surface:RunScript("OnMouseUp", "MiddleButton")
 local menu = assert(env.FlareUI_MinimapMenu)
 local rows = { menu:GetChildren() }
@@ -526,6 +644,61 @@ ui.combat = true
 surface:RunScript("OnMouseUp", "MiddleButton")
 assert(not menu:IsShown() and #ui.errors == 1)
 ui.combat = false
+
+-- the shape is known before Init: addons place their own buttons before FlareUI's PLAYER_LOGIN
+assert(square.shapeBeforeInit == "SQUARE", "square map: SQUARE before Init")
+
+-- an addon's own button (not LibDBIcon) that redraws itself on the round path, at load and on its drop
+do
+    local own = env.CreateFrame("Button", "LFGForeverMinimapButton", map)
+    own:SetSize(31, 31)
+    own:SetScript("OnClick", noop)
+    local function Place(angle)
+        local r = math.rad(angle)
+        own:ClearAllPoints()
+        own:SetPoint("CENTER", map, "CENTER", math.cos(r) * 126.5, math.sin(r) * 126.5)
+    end
+    local saved = 200
+    own:SetScript("OnDragStart", function(self) self:SetScript("OnUpdate", function() Place(135) end) end)
+    own:SetScript("OnDragStop", function(self) self:SetScript("OnUpdate", nil); saved = 135; Place(saved) end)
+    Place(saved)
+    minimap.AdoptOwnButtons()
+    local _, _, _, x, y = own:GetPoint(1)
+    assert(y < -100, "adopted into the packed row along the bottom")
+    own:RunScript("OnDragStart")
+    own:RunScript("OnUpdate", 0.1)
+    own:RunScript("OnDragStop")
+    assert(math.abs(db.buttonSpots.LFGForeverMinimapButton - 135) < 0.01, "the drop's angle is saved, not the row's spot")
+    local _, _, _, dropX, dropY = own:GetPoint(1)
+    Place(saved)   -- its own placing after a reload
+    local _, _, _, x2, y2 = own:GetPoint(1)
+    assert(x2 == dropX and y2 == dropY, "back on its square spot after a reload")
+    assert(math.abs(x2 - math.cos(math.rad(135)) * 126.5) > 1, "not on the round path")
+    db.buttonSpots.LFGForeverMinimapButton = nil
+    own:Hide()
+end
+-- Whisper Messenger's button is adopted too (rudy.txt 12-14)
+do
+    local whisper = env.CreateFrame("Button", "WhisperMessengerMinimapIcon", map)
+    whisper:SetSize(31, 31)
+    whisper:SetScript("OnClick", noop)
+    whisper:SetPoint("CENTER", map, "CENTER", 0, 126.5)
+    minimap.AdoptOwnButtons()
+    local _, _, _, _, y = whisper:GetPoint(1)
+    assert(y < -100, "Whisper Messenger's button: in the packed row")
+    whisper:Hide()
+end
+-- Wardrobe Forever's button is adopted too (rudy.txt 12-14)
+do
+    local wardrobe = env.CreateFrame("Button", "WardrobeMinimapButton", map)
+    wardrobe:SetSize(31, 31)
+    wardrobe:SetScript("OnClick", noop)
+    wardrobe:SetPoint("CENTER", map, "CENTER", math.cos(math.rad(200)) * 76, math.sin(math.rad(200)) * 76)
+    minimap.AdoptOwnButtons()
+    local _, _, _, _, y = wardrobe:GetPoint(1)
+    assert(y < -100, "Wardrobe Forever's button: in the packed row")
+    wardrobe:Hide()
+end
 
 local flare = assert(minimap.flareButton)
 flare:Click()
@@ -548,9 +721,16 @@ ui:flushTimers()
 assert(scanFinished == 1 and map.mask == wantedMask and minimap.Back:IsShown() and surface.wheelEnabled)
 
 local home = map:GetParent()
-map:SetParent(env.CreateFrame("Frame", nil, env.UIParent))
+local away = env.CreateFrame("Frame", nil, env.UIParent)
+map:SetParent(away)
 ui:flushTimers()
 assert(minimap.MapAway())
+assert(not minimap.Back:IsShown(), "reparenting the map away hides the opaque backing")
+assert(minimap.Frame:IsShown(), "stationary border stays visible while map is reparented away")
+map:Hide()
+assert(not minimap.Back:IsShown() and not minimap.Frame:IsShown())
+map:Show()
+assert(not minimap.Back:IsShown() and minimap.Frame:IsShown(), "OnShow while away must not restore backing")
 map:SetMaskTexture("FarmHud")
 assert(map.mask == "FarmHud", "the HUD keeps its own terrain while borrowing the map")
 do
@@ -567,10 +747,36 @@ do
     minimap:SetIconsFaded(false)
     meta.SetIconScale = old
 end
+do
+    -- the badge: an addon that has the map docks it itself; ours stands aside (Audit 12-16 M2)
+    local sun = env.MinimapCluster.DielFrame
+    sun:SetParent(away)
+    sun:ClearAllPoints()
+    sun:SetPoint("TOPLEFT", away, "TOPLEFT", 3, -3)
+    ui.time = env.GetTime() + 1
+    ui:flushTimers()
+    assert(sun:GetParent() == away and select(4, sun:GetPoint(1)) == 3, "the badge stays where the map addon put it")
+end
 map:SetParent(home)
 ui:flushTimers()
 ui:flushTimers()
 assert(not minimap.MapAway() and map.mask == wantedMask)
+assert(env.MinimapCluster.DielFrame:GetParent() == env.MinimapCluster.MinimapContainer, "the badge comes home with the map")
+assert(minimap.Back:IsShown() and minimap.Frame:IsShown(), "returning home restores backing and border")
+-- returning home while hidden keeps both hidden until shown again
+map:SetParent(away)
+ui:flushTimers()
+map:Hide()
+map:SetParent(home)
+ui:flushTimers()
+ui:flushTimers()
+assert(not minimap.Back:IsShown() and not minimap.Frame:IsShown(), "hidden return keeps art hidden")
+map:Show()
+assert(minimap.Back:IsShown() and minimap.Frame:IsShown(), "normal show restores backing and border")
+map:Hide()
+assert(not minimap.Back:IsShown() and not minimap.Frame:IsShown(), "normal hide hides backing and border")
+map:Show()
+assert(minimap.Back:IsShown() and minimap.Frame:IsShown())
 
 -- a Shared Media map border: the Info Bar's plates are boxes in it, under the cells
 do
@@ -602,6 +808,21 @@ local round = setup("round", true)
 local roundMap, roundMinimap = round.map, round.minimap
 assert(not roundMinimap.IsSquare() and not roundMinimap.Frame and roundMap:GetWidth() == 200)
 assert(round.ui.env.GetCVarBool("rotateMinimap") and round.ui.env.GetMinimapShape() == "ROUND")
+assert(round.shapeBeforeInit == "ROUND", "round map: the earlier answer stands before Init too")
+-- once the settings are read, a round map gives the global back (OpenMap - MiniMap stands aside for
+-- any GetMinimapShape of another addon's: #313); a square one keeps it
+local ours = round.ui.env.GetMinimapShape
+round.ns.MinimapShapeSettled()
+assert(round.ui.env.GetMinimapShape ~= ours and round.ui.env.GetMinimapShape() == "ROUND", "round: the global goes back")
+local squareShape, savedStyle = env.GetMinimapShape, square.db.style
+square.db.style = "square"
+square.ns.MinimapShapeSettled()
+assert(env.GetMinimapShape == squareShape and env.GetMinimapShape() == "SQUARE", "square: FlareUI keeps it")
+square.db.enabled = false
+square.ns.MinimapShapeSettled()
+assert(env.GetMinimapShape() == "ROUND", "switched off: the global goes back")
+square.db.enabled, square.db.style = true, savedStyle
+env.GetMinimapShape = squareShape
 assert(round:barText("20/22") and not round:barText("1|A:coin-gold:") and not round:barText("15%"))
 roundMap:SetMaskTexture("Player round mask")
 roundMinimap:SetMapFaded(true)
@@ -669,7 +890,7 @@ round.db.durability, round.db.finderEye = false, false
 round.ns.MinimapDurability.Update()
 round.ns.MinimapEye.Update()
 assert(renv.DurabilityFrame:GetAlpha() == 1 and nativeEye:GetAlpha() == 1)
--- (11-26, SupS) a Shared Media border on the square map: laid out as Thick, at 16 px
+-- a Shared Media border on the square map: laid out as Thick, at 16 px
 do
     local MMx = round.ns.Minimap
     local spec = MMx.CustomBorderSpec("Pixel Edge")
@@ -679,7 +900,7 @@ do
     assert(MMx.CustomBorderSpec("thin") == nil and MMx.CustomBorderSpec("Not There") == nil)
     assert(MMx.CustomBorderSpec("Pixel Edge") == spec, "made once")
 end
--- (11-30, Br41n) a lifted button's child frames go with it, by as much as the button moved: an icon on a
+-- a lifted button's child frames go with it, by as much as the button moved: an icon on a
 -- child stayed under the border or the drawer, and a backdrop meant to sit under the icon keeps sitting under it
 do
     local MMx = round.ns.Minimap
@@ -713,5 +934,29 @@ do
     round.ns.MinimapBag = round.ns.MinimapBag or { PIN_NAMES = { "^Questie" } }   -- (the drawer's list)
     local pin = renv.CreateFrame("Button", "QuestieFrame12", renv.UIParent)
     assert(MMx.IsPinByName(pin) and not MMx.IsPinByName(button))
+end
+-- World map coordinates: restyled by default, yielded to Leatrix Maps and OpenMap
+do
+    local function worldMapCoordsStyled(loadedAddon)
+        local c = setup("square")
+        local e = c.ui.env
+        local origLoaded = e.C_AddOns.IsAddOnLoaded
+        e.C_AddOns.IsAddOnLoaded = function(name) return (loadedAddon and name == loadedAddon) or origLoaded(name) end
+        local wm = e.CreateFrame("Frame", "WorldMapFrame", e.UIParent)
+        local overlay = e.CreateFrame("Frame", nil, wm)
+        overlay.PlayerCoords = e.CreateFrame("Frame", nil, overlay)
+        overlay.PlayerCoords.Label = overlay.PlayerCoords:CreateFontString()
+        overlay.CursorCoords = e.CreateFrame("Frame", nil, overlay)
+        overlay.CursorCoords.Label = overlay.CursorCoords:CreateFontString()
+        wm.overlayFrames = { overlay }
+        c:loadAddon("Blizzard_WorldMap")
+        return overlay.PlayerCoords.Label.FlareUI_Styled, overlay.CursorCoords.Label.FlareUI_Styled
+    end
+    local pDefault, cDefault = worldMapCoordsStyled(nil)
+    assert(pDefault and cDefault, "world map coords restyled when no map addon is loaded")
+    local pOpenMap, cOpenMap = worldMapCoordsStyled("OpenMap")
+    assert(not pOpenMap and not cOpenMap, "world map coords yielded when OpenMap is loaded")
+    local pLeatrix, cLeatrix = worldMapCoordsStyled("Leatrix_Maps")
+    assert(not pLeatrix and not cLeatrix, "world map coords yielded when Leatrix_Maps is loaded")
 end
 print("PASS: minimap borders, info bar, pings, scanning, HUD handoff and edge icons")

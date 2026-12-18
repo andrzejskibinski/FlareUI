@@ -71,15 +71,14 @@ S:Row{
     apply = function() if ns.Tweaks and ns.Tweaks.CopySyncNow then ns.Tweaks:CopySyncNow() end end,
 }
 
--- one switch for moving windows and placing loot rolls / toasts
+-- moving windows (the loot rolls, toasts and battleground objectives have their own switches on Quality of
+-- Life > Convenience: Movers.lua)
 S:Row{
     key = "qol.move", module = "language", tab = "account", reload = true,
     get = function() return S:GetPath("tweaks.moveAnyFrame") end,
-    set = function(on)
-        S:SetPath("tweaks.moveAnyFrame", on)
-        S:SetPath("tweaks.moveLootToasts", on)
-    end,
+    set = function(on) S:SetPath("tweaks.moveAnyFrame", on) end,
 }
+
 
 -- The whole interface's scale (Tweaks.lua 17b): a preset applied as you log in,
 -- account-wide; Custom opens its own scale row

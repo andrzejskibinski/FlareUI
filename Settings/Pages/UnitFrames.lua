@@ -81,6 +81,7 @@ S:Row{
 -- frames are made at login: the pet's style applies on reload
 -- (two columns: Simple Pet Frame | Simple Target of Target; hidden in Modern, where every frame is plain)
 local function ModernStyle() return not (ns.UFRing and ns.UFRing.Style() ~= "addon") end
+-- (Kick Ready: the target, focus and boss frames' Edit Mode Cast Bar sections)
 S:Row{ key = "uf.simplePet", path = "unitframes.simplePet", reload = true, half = true, hidden = ModernStyle }
 S:Row{ key = "uf.simpleTargetOf", path = "unitframes.simpleTargetOf", reload = true, half = true, hidden = ModernStyle }
 -- (Level Disc Scale: each frame's Edit Mode Text section)
@@ -90,7 +91,7 @@ S:Row{ key = "uf.auraTimer", kind = "choice", path = "unitframes.auraTimer", cho
 S:Row{ key = "uf.auraTimerColor", path = "unitframes.auraTimerColor", apply = Refresh,
     disabled = function() return (S:GetPath("unitframes.auraTimer") or "none") == "none" end }
 
--- FONTS (back from Edit Mode): a section per frame, each text a heading; saved per frame
+-- FONTS: a section per frame, each text a heading; saved per frame
 -- style (UnitFrames.lua UF.FontDb).
 local function FontsApply()
     if ns.UnitFrames and ns.UnitFrames.Refresh then ns.UnitFrames:Refresh() end
@@ -162,7 +163,7 @@ for _, frame in ipairs(FONT_FRAMES) do
             noSize = element == "level",
             font = function() return UFM.FontDb(key, element) end,
             default = function() return ns.UFFontDefault(key, element) end,
-            -- (Aphoex) the player frame's Cast Name and Spell Timer style the cast bar on the player
+            -- the player frame's Cast Name and Spell Timer style the cast bar on the player
             -- frame; with the Player Cast Bar on, its own section (Player Cast Bar) holds them, so they hide here
             hidden = key == "player" and (element == "cast" or element == "castTime")
                 and function() return S:GetPath("unitframes.playerCastbar.enabled") and true or false end or nil,

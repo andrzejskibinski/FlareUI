@@ -1,6 +1,6 @@
 -- FlareEditMode: FlareUI's modified fork of LibEditMode by Adrian L Lange (p3lim), distributed under
 -- the derivative-works terms of its licence (LICENSE.txt in this folder). FlareUI's changes: frames
--- snap to the Edit Mode grid, screen and Blizzard frames; the settings dialog scrolls once it grows
+-- snap to the Edit Mode grid, screen, Blizzard frames and each other, with Blizzard's red lines, and can be pinned together; the settings dialog scrolls once it grows
 -- tall; widgets find their dialog through GetDialogOf. Renamed so it never stands in for, or clashes
 -- with, the real LibEditMode another addon may load.
 
@@ -148,7 +148,9 @@ local gridTarget
 local function onDragUpdate(self)
 	local preview = SnapPreview()
 	local x, y = snapTarget(self.parent)
-	if not x then x, y = gridTarget(self.parent) end
+	local X, Y
+	if not x then x, y, X, Y = gridTarget(self.parent) end
+	internal.ShowSnapLines(X, Y)
 	if x then
 		local scale = self.parent:GetEffectiveScale() / UIParent:GetEffectiveScale()
 		preview:SetSize(self.parent:GetWidth() * scale, self.parent:GetHeight() * scale)
@@ -220,7 +222,7 @@ local function normalizePosition(frame)
 	return point, x / scale, y / scale
 end
 
-local function updatePosition(selection, xDelta, yDelta, soon)
+local function updatePosition(selection, xDelta, yDelta, soon, pin)
 	if InCombatLockdown() then
 		-- TODO: maybe add a warning?
 		return
@@ -231,8 +233,15 @@ local function updatePosition(selection, xDelta, yDelta, soon)
 	x, y = x + (xDelta or 0), y + (yDelta or 0)
 	parent:ClearAllPoints()
 	parent:SetPoint(point, x, y)
+	-- FlareUI: pinned to the frame it snapped against; the callback gets the pin after the plain spot
+	if pin and _G[pin.to] then
+		parent:ClearAllPoints()
+		parent:SetPoint(pin.point, _G[pin.to], pin.relativePoint, pin.x, pin.y)
+	else
+		pin = nil
+	end
 
-	internal:TriggerCallback(parent, point, x, y)
+	internal:TriggerCallback(parent, point, x, y, pin)
 
 	if selection.isSelected then
 		if soon then
@@ -242,6 +251,8 @@ local function updatePosition(selection, xDelta, yDelta, soon)
 		end
 	end
 end
+
+internal.UpdatePosition = updatePosition   -- (FlareUI: Revert Changes, widgets/dialog.lua)
 
 -- FlareUI: a held arrow key nudges about 30 times a second, and each nudge rebuilt the whole dialog.
 -- A nudge only enables Reset Position at once; the dialog rebuilds once the key is let go.
@@ -263,11 +274,13 @@ function internal.UpdateDialogSoon(selection)
 	end)
 end
 
--- FlareUI: snapping. Blizzard's EditModeMagnetismManager only understands EditModeSystemMixin
--- frames, but it exposes what we need: the grid lines it registered (absolute UIParent-space
--- positions) and the Blizzard systems currently eligible for magnetism. This replicates its
--- behaviour for our frames: each axis snaps its edges / centre to the closest grid line,
--- screen edge / centre, or the facing edge of a Blizzard frame, within the same range.
+-- FlareUI: snapping, after Blizzard's EditModeMagnetismManager: its rules, worked out here for our frames. Nothing of
+-- Blizzard's Edit Mode is written to, so none of it is tainted (its manager only reads EditModeSystemMixin frames).
+-- Each axis snaps to the closest thing in range: the screen's edges and centre, the grid's lines, or another frame,
+-- Blizzard's or FlareUI's, edge against edge. A frame snapped against another also lines up with that one's edges or
+-- centre on the other axis (Blizzard's corner snap). Red lines across the screen show what it snaps to, as
+-- Blizzard's do. Frames that allow it (lib:SetFramePinnable) are pinned to the frame they snap against: moving that
+-- one moves them too, as Blizzard's snapped frames. Dragging or nudging a pinned frame frees it (Blizzard's too).
 local SNAP_RANGE = 8
 
 local function frameSides(frame)
@@ -287,72 +300,199 @@ local function blizzardSides(frame)
 	return frameSides(frame)
 end
 
--- returns the shift (or nil) that brings the closest of `sources` onto the closest of `targets`
-local function closestShift(sources, targets, best)
-	for _, source in ipairs(sources) do
-		for _, target in ipairs(targets) do
-			local distance = math.abs(target - source)
-			if distance <= SNAP_RANGE and (not best.distance or distance < best.distance) then
-				best.distance, best.shift = distance, target - source
+-- anchored to target, directly or through other frames (it moves when target moves: never a snap target)
+-- (a drag asks this once a frame for every other frame: the frames already walked go in one table, emptied at
+-- the start of each question instead of made new)
+local anchoredSeen = {}
+local function anchoredTo(frame, target, seen)
+	if not (frame and frame.GetNumPoints) then return false end
+	if not seen then
+		seen = anchoredSeen
+		for k in pairs(seen) do seen[k] = nil end
+	end
+	if seen[frame] then return false end
+	seen[frame] = true
+	for i = 1, frame:GetNumPoints() do
+		local _, relativeTo = frame:GetPoint(i)
+		if relativeTo == target or (relativeTo and anchoredTo(relativeTo, target, seen)) then return true end
+	end
+	return false
+end
+internal.AnchoredTo = anchoredTo
+
+-- one axis' best so far: how far, the shift, the line it lands on, and what that is
+-- (kind: grid = screen or grid line; butt = against another frame's edge; align = lined up with the butted frame)
+local function consider(best, source, target, kind, frame, edge)
+	local distance = math.abs(target - source)
+	if distance <= SNAP_RANGE and (not best.distance or distance < best.distance) then
+		best.distance, best.shift, best.at, best.kind, best.frame, best.edge = distance, target - source, target, kind, frame, edge
+	end
+end
+
+-- SnapPlan runs once a frame while a frame is dragged, so it makes no lists of its own: each target, source
+-- and other frame is looked at in place, in the same order as ever (the first of equally close snaps wins).
+local snapNone = {}
+
+-- one line on an axis against the frame's three sources (left, right, centre or top, bottom, centre)
+local function considerLine(best, t, a, b, c)
+	consider(best, a, t, 'grid')
+	consider(best, b, t, 'grid')
+	consider(best, c, t, 'grid')
+end
+
+-- edge against edge with another frame, where they overlap on the other axis
+local function considerOther(X, Y, frame, other, sides, left, right, bottom, top)
+	if other ~= frame and other:IsVisible() then
+		local oLeft, oRight, oBottom, oTop = sides(other)
+		if oLeft then
+			if bottom < oTop and top > oBottom then
+				consider(X, left, oRight, 'butt', other, 'RIGHT')
+				consider(X, right, oLeft, 'butt', other, 'LEFT')
+			end
+			if left < oRight and right > oLeft then
+				consider(Y, bottom, oTop, 'butt', other, 'TOP')
+				consider(Y, top, oBottom, 'butt', other, 'BOTTOM')
 			end
 		end
 	end
-	return best
 end
 
--- the shift (UIParent units, either may be nil) that lands the frame on the grid, or nothing
-local function gridShift(frame)
-	local magnetism = _G.EditModeMagnetismManager
-	if not (magnetism and snapEnabled()) then return end
+-- the two axes' snaps (UIParent units), each { shift, at, kind, frame, edge } or empty
+function internal.SnapPlan(frame)
+	if not snapEnabled() then return end
 	local left, right, bottom, top, centerX, centerY = frameSides(frame)
 	if not left then return end
-
+	local X, Y = {}, {}
 	local uiLeft, uiBottom, uiWidth, uiHeight = UIParent:GetRect()
-	local uiRight, uiTop = uiLeft + uiWidth, uiBottom + uiHeight
-	local uiCenterX, uiCenterY = uiLeft + uiWidth / 2, uiBottom + uiHeight / 2
-
-	-- x: our left / right / centre against screen edges + centre and the vertical grid lines
-	local xTargets = { uiLeft, uiRight, uiCenterX }
-	local yTargets = { uiBottom, uiTop, uiCenterY }
-	local grid = magnetism.magneticGridLines
+	local magnetism = _G.EditModeMagnetismManager
+	local grid = magnetism and magnetism.magneticGridLines
+	-- the screen's edges and centre, then the grid's lines
+	considerLine(X, uiLeft, left, right, centerX)
+	considerLine(X, uiLeft + uiWidth, left, right, centerX)
+	considerLine(X, uiLeft + uiWidth / 2, left, right, centerX)
 	if grid then
-		for _, x in pairs(grid.vertical or {}) do xTargets[#xTargets + 1] = x end
-		for _, y in pairs(grid.horizontal or {}) do yTargets[#yTargets + 1] = y end
+		for _, x in pairs(grid.vertical or snapNone) do considerLine(X, x, left, right, centerX) end
 	end
-	local bestX = closestShift({ left, right, centerX }, xTargets, {})
-	local bestY = closestShift({ top, bottom, centerY }, yTargets, {})
-
-	-- Blizzard frames: butt against a facing edge when the frames overlap on the other axis
-	for other in pairs(magnetism.magneticFrames or {}) do
-		if other ~= frame and other:IsVisible() then
-			local oLeft, oRight, oBottom, oTop = blizzardSides(other)
-			if oLeft then
-				local overlapY = bottom < oTop and top > oBottom
-				local overlapX = left < oRight and right > oLeft
-				if overlapY then
-					closestShift({ left }, { oRight }, bestX)
-					closestShift({ right }, { oLeft }, bestX)
-				end
-				if overlapX then
-					closestShift({ top }, { oBottom }, bestY)
-					closestShift({ bottom }, { oTop }, bestY)
-				end
-			end
+	considerLine(Y, uiBottom, top, bottom, centerY)
+	considerLine(Y, uiBottom + uiHeight, top, bottom, centerY)
+	considerLine(Y, uiBottom + uiHeight / 2, top, bottom, centerY)
+	if grid then
+		for _, y in pairs(grid.horizontal or snapNone) do considerLine(Y, y, top, bottom, centerY) end
+	end
+	-- other frames: Blizzard's, then FlareUI's shown ones not riding along with this one
+	for other in pairs(magnetism and magnetism.magneticFrames or snapNone) do
+		considerOther(X, Y, frame, other, blizzardSides, left, right, bottom, top)
+	end
+	for other, selection in pairs(lib.frameSelections) do
+		if selection:IsShown() and not anchoredTo(other, frame) then
+			considerOther(X, Y, frame, other, frameSides, left, right, bottom, top)
 		end
 	end
-
-	return bestX.shift, bestY.shift
+	-- against a frame on one axis: line up with its edges or centre on the other
+	if Y.kind == 'butt' and X.kind ~= 'butt' then
+		local butted = Y.frame
+		local oLeft, oRight, _, _, oX = (butted.GetScaledSelectionSides and blizzardSides or frameSides)(butted)
+		if oLeft then
+			consider(X, left, oLeft, 'align', butted, 'LEFT')
+			consider(X, right, oRight, 'align', butted, 'RIGHT')
+			consider(X, centerX, oX, 'align', butted, 'CENTER')
+		end
+	elseif X.kind == 'butt' and Y.kind ~= 'butt' then
+		local butted = X.frame
+		local _, _, oBottom, oTop, _, oY = (butted.GetScaledSelectionSides and blizzardSides or frameSides)(butted)
+		if oBottom then
+			consider(Y, top, oTop, 'align', butted, 'TOP')
+			consider(Y, bottom, oBottom, 'align', butted, 'BOTTOM')
+			consider(Y, centerY, oY, 'align', butted, 'CENTER')
+		end
+	end
+	return X, Y
 end
 
--- the centre the frame would land on (its own coordinates, as GetCenter), or nil when nothing's in range
+-- the centre the frame would land on (its own coordinates, as GetCenter), or nil when nothing's in range; and the plan
 gridTarget = function(frame)
-	local ok, shiftX, shiftY = pcall(gridShift, frame)
-	if not (ok and (shiftX or shiftY)) then return nil end
+	local ok, X, Y = pcall(internal.SnapPlan, frame)
+	if not (ok and X and (X.shift or Y.shift)) then return nil end
 	local x, y = frame:GetCenter()
 	if not x then return nil end
 	local scale = frame:GetEffectiveScale() / UIParent:GetEffectiveScale()
-	return x + (shiftX or 0) / scale, y + (shiftY or 0) / scale
+	return x + (X.shift or 0) / scale, y + (Y.shift or 0) / scale, X, Y
 end
+
+-- a point of the frame (TOPLEFT, BOTTOM, CENTER...) in UIParent units
+local function pointAt(frame, point)
+	local left, right, bottom, top, centerX, centerY = frameSides(frame)
+	if not left then return end
+	local x = point:find('LEFT') and left or point:find('RIGHT') and right or centerX
+	local y = point:find('TOP') and top or point:find('BOTTOM') and bottom or centerY
+	return x, y
+end
+
+-- the pin for a frame that has just snapped against a pinnable frame: the facing sides' points, and the offset that
+-- keeps the frame where it is. Side by side: on the shared corner when the tops or bottoms lined up (so a bar that
+-- grows pushes the bars pinned to it). Above or below: always the facing sides' middles, so a bar in a column grows
+-- on both sides like a bar at the screen's bottom centre. Nil when it didn't snap against one.
+function internal.PinOf(frame, X, Y)
+	local pinnable = lib.pinnable
+	if not (pinnable and pinnable[frame]) then return end
+	local main, other
+	if X and X.kind == 'butt' and pinnable[X.frame] then main, other = X, Y end
+	if Y and Y.kind == 'butt' and pinnable[Y.frame] and (not main or Y.distance < X.distance) then main, other = Y, X end
+	if not main then return end
+	local target = main.frame
+	local name = target.GetName and target:GetName()
+	if not name or anchoredTo(target, frame) then return end
+	local lined = other and other.kind == 'align' and other.frame == target and other.edge
+	local point, relativePoint
+	if main == Y then
+		point = main.edge == 'TOP' and 'BOTTOM' or 'TOP'
+		relativePoint = main.edge
+	else
+		local v = (lined == 'TOP' or lined == 'BOTTOM') and lined or ''
+		point = v .. (main.edge == 'RIGHT' and 'LEFT' or 'RIGHT')
+		relativePoint = v .. main.edge
+	end
+	local fx, fy = pointAt(frame, point)
+	local tx, ty = pointAt(target, relativePoint)
+	if not (fx and tx) then return end
+	local k = UIParent:GetEffectiveScale() / frame:GetEffectiveScale()
+	return { to = name, point = point, relativePoint = relativePoint, x = (fx - tx) * k, y = (fy - ty) * k }
+end
+
+-- Blizzard's red snap lines, across the whole screen through what the frame snaps to
+local snapLines
+local function ShowSnapLines(X, Y)
+	if not snapLines then
+		snapLines = CreateFrame('Frame', nil, UIParent)
+		snapLines:SetFrameStrata('HIGH')
+		snapLines:SetAllPoints(UIParent)
+		snapLines.lines = {}
+		for i = 1, 2 do
+			local line = snapLines:CreateLine(nil, 'OVERLAY')
+			line:SetColorTexture(1, 0, 0, 1)
+			if SetupLineThickness then SetupLineThickness(line, 1.5) else line:SetThickness(1.5) end
+			line:Hide()
+			snapLines.lines[i] = line
+		end
+	end
+	local uiLeft, uiBottom = UIParent:GetRect()
+	local vertical, horizontal = snapLines.lines[1], snapLines.lines[2]
+	if X and X.at then
+		vertical:SetStartPoint('BOTTOMLEFT', UIParent, X.at - (uiLeft or 0), 0)
+		vertical:SetEndPoint('TOPLEFT', UIParent, X.at - (uiLeft or 0), 0)
+		vertical:Show()
+	else
+		vertical:Hide()
+	end
+	if Y and Y.at then
+		horizontal:SetStartPoint('BOTTOMLEFT', UIParent, 0, Y.at - (uiBottom or 0))
+		horizontal:SetEndPoint('BOTTOMRIGHT', UIParent, 0, Y.at - (uiBottom or 0))
+		horizontal:Show()
+	else
+		horizontal:Hide()
+	end
+end
+internal.ShowSnapLines = ShowSnapLines
 
 local function onDragStop(self)
 	if InCombatLockdown() then
@@ -364,16 +504,18 @@ local function onDragStop(self)
 	self:UnregisterEvent('PLAYER_REGEN_DISABLED')
 	self:SetScript('OnUpdate', nil)
 	if snapPreview then snapPreview:Hide() end
+	internal.ShowSnapLines()
 
 	-- the frame's own snapper wins over the grid
 	local x, y = snapTarget(parent)
-	if not x then x, y = gridTarget(parent) end
+	local X, Y
+	if not x then x, y, X, Y = gridTarget(parent) end
 	if x then
 		parent:ClearAllPoints()
 		parent:SetPoint('CENTER', UIParent, 'BOTTOMLEFT', x, y)
 	end
 
-	updatePosition(self)
+	updatePosition(self, nil, nil, nil, X and internal.PinOf(parent, X, Y))
 end
 
 local function onMouseDown(self) -- replacement for EditModeSystemMixin:SelectSystem()
@@ -408,6 +550,9 @@ end
 
 local function onEditModeEnter()
 	lib.isEditing = true
+	-- (FlareUI) Revert Changes starts from what this session finds (widgets/dialog.lua)
+	if internal.ClearReverts then internal.ClearReverts() end
+	if internal.HookRevertAll then internal.HookRevertAll() end
 
 	resetDialogs()
 	resetSelection()
@@ -420,6 +565,7 @@ end
 
 local function onEditModeExit()
 	lib.isEditing = false
+	if internal.ClearReverts then internal.ClearReverts() end
 
 	resetDialogs()
 	resetSelection()
@@ -434,6 +580,8 @@ local function onEditModeChanged(_, layoutInfo)
 	local activeLayout = layoutInfo.activeLayout
 	if activeLayout ~= lib.activeLayout then
 		lib.activeLayout = activeLayout
+		-- (FlareUI) another layout: nothing of the old one to revert to
+		if internal.ClearReverts then internal.ClearReverts() end
 
 		-- update cache
 		lib.layoutCache = C_EditMode.GetLayouts().layouts
@@ -623,6 +771,16 @@ The `default` table must contain the following entries:
 FlareUI: snapper(frame) returns the centre x, y (the frame's own coordinates, as GetCenter) the frame snaps to while
 dragged, or nil. A ghost shows the spot during the drag; the arrow keys never snap.
 --]]
+--[[ FlareEditMode:SetFramePinnable(frame, pinnable)
+FlareUI: a frame dropped against another pinnable frame is pinned to it (moving that one moves it too). Its callback then
+gets a fifth argument, the pin: { to = the other frame's name, point, relativePoint, x, y } (SetPoint's), after the plain
+point, x, y; no fifth argument when it is not pinned. Both frames need a name.
+--]]
+function lib:SetFramePinnable(frame, pinnable)
+	lib.pinnable = lib.pinnable or {}
+	lib.pinnable[frame] = pinnable and true or nil
+end
+
 function lib:SetFrameSnapper(frame, snapper)
 	lib.frameSnappers = lib.frameSnappers or {}
 	lib.frameSnappers[frame] = snapper
@@ -708,6 +866,10 @@ Register extra settings that will be displayed in a dialog attached to the frame
 
 * `frame`: frame widget already registered with [AddFrame](#libeditmodeaddframeframe-callback-default-)
 * `settings`: table containing [SettingObject](Types#settingobject) entries _(table, number indexed)_
+
+FlareUI: `settings` may also be a function, settings(frame), returning that table. It runs the first time the
+settings are needed (the frame's dialog opening, a search, GetFrameSettings), so a frame nobody edits in a session
+never builds its rows.
 --]]
 function lib:AddFrameSettings(frame, settings)
 	if not lib.frameSelections[frame] then
@@ -715,6 +877,36 @@ function lib:AddFrameSettings(frame, settings)
 	end
 
 	lib.frameSettings[frame] = settings
+end
+
+--[[ FlareEditMode:ExtendFrameSettings(_frame, extra_) ![](https://img.shields.io/badge/function-blue)
+FlareUI addition. Adds rows after a frame's own settings without building them: `extra` is a table of
+[SettingObject](Types#settingobject) entries, or a function(frame) returning one. The rows join when the frame's
+settings are built (at once if they already are). Returns false, adding nothing, when the frame has no settings.
+--]]
+function lib:ExtendFrameSettings(frame, extra)
+	local settings = lib.frameSettings[frame]
+	if settings == nil then
+		return false
+	end
+	local function Append(list)
+		local rows = extra
+		if type(rows) == 'function' then
+			rows = rows(frame)
+		end
+		for _, row in ipairs(rows or {}) do
+			list[#list + 1] = row
+		end
+		return list
+	end
+	if type(settings) == 'function' then
+		lib.frameSettings[frame] = function(owner)
+			return Append(settings(owner) or {})
+		end
+	else
+		Append(settings)
+	end
+	return true
 end
 
 --[[ FlareEditMode:EnableFrameSetting(_frame, settingName_) ![](https://img.shields.io/badge/function-blue)
@@ -788,11 +980,8 @@ function lib:AddFrameSettingsButtons(frame, buttons)
 	end
 end
 
---[[ FlareEditMode:RefreshFrameSettings(_frame_) ![](https://img.shields.io/badge/function-blue)
-Refresh the dialog attached to the frame.
---]]
 --[[ FlareUI addition: Reset Settings calls every setter in a row, and a frame's redraw after each one
-made the game hang (a raid's sample tiles rebuilt forty times). A setter's redraw goes through
+can hang the game (a raid's sample tiles rebuilt forty times). A setter's redraw goes through
 lib:Defer(fn, arg): during a reset it is queued once per (fn, arg) and run in order after the last
 setter; otherwise it returns false and the caller redraws at once.
 --]]
@@ -859,6 +1048,9 @@ function internal.NextFrame(fn, dialog)
 	if not ok then geterrorhandler()(err) end
 end
 
+--[[ FlareEditMode:RefreshFrameSettings(_frame_) ![](https://img.shields.io/badge/function-blue)
+Refresh the dialog attached to the frame.
+--]]
 function lib:RefreshFrameSettings(frame)
 	-- (a held batch redraws the open settings once at the end)
 	if internal.batch then internal.batch.refreshOpen = true return end
@@ -1136,7 +1328,7 @@ end
 FlareUI addition. The settings registered for the frame with AddFrameSettings, or nil.
 --]]
 function lib:GetFrameSettings(frame)
-	return lib.frameSettings[frame]
+	return internal.ResolveFrameSettings(frame)
 end
 
 --[[ FlareEditMode:IsInEditMode() ![](https://img.shields.io/badge/function-blue)
@@ -1167,9 +1359,30 @@ function internal:TriggerCallback(frame, ...)
 	end
 end
 
+-- FlareUI: a frame's settings given as a function (AddFrameSettings) are built here, once, on first use.
+-- (cleared while it runs, so a builder asking for its own frame's settings gets nil rather than looping; a
+-- builder that fails is reported, left in place for the next try, and the frame shows no settings meanwhile)
+function internal.ResolveFrameSettings(frame)
+	local settings = lib.frameSettings[frame]
+	if type(settings) == 'function' then
+		local build = settings
+		lib.frameSettings[frame] = nil
+		local ok, result = pcall(build, frame)
+		if not ok then
+			if lib.frameSettings[frame] == nil then lib.frameSettings[frame] = build end
+			geterrorhandler()(result)
+			return nil
+		end
+		if lib.frameSettings[frame] == nil then lib.frameSettings[frame] = result end
+		settings = lib.frameSettings[frame]
+	end
+	return settings
+end
+
 function internal:GetFrameSettings(frame)
-	if lib.frameSettings[frame] then
-		return lib.frameSettings[frame], #lib.frameSettings[frame]
+	local settings = internal.ResolveFrameSettings(frame)
+	if settings then
+		return settings, #settings
 	else
 		return nil, 0
 	end

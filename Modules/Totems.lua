@@ -311,7 +311,7 @@ function TOT.BoundTime(button, slot)
     if okT then return text end
 end
 
--- The timer as the unit frames' and nameplates' (johnivve): bare seconds, then m and h.
+-- The timer as the unit frames' and nameplates': bare seconds, then m and h.
 -- Blizzard writes its buff frame style ("30 s") on every frame (TotemButtonMixin:OnUpdate); this runs right
 -- after it. Out of a fight the time is read here; in one it is secret, and the client formats it.
 function TOT.UnitTimer(button)
@@ -319,9 +319,9 @@ function TOT.UnitTimer(button)
     if not (text and slot and GetTotemTimeLeft and text:IsShown()) then return end
     local left = GetTotemTimeLeft(slot)
     if not canaccessvalue(left) then
-        -- (johnivve 11-30: "s" back in a fight) the time is secret there: the client formats it. 7.1.10 handed
-        -- the hidden number to the formatter, which the client refused in game ("s" stayed): now the totem's
-        -- duration object goes into a text binding, the client's own route for hidden times
+        -- the time is secret there: the client formats it. The client refuses the hidden number in a
+        -- formatter, so the totem's duration object goes into a text binding, the client's own route
+        -- for hidden times
         -- (a truth test only: the text may be secret, and a secret can't be compared, even with nil)
         local formatted = TOT.BoundTime(button, slot)
         if not formatted and ns.FormatSecretTime then formatted = ns.FormatSecretTime(left, "unit") end
@@ -337,8 +337,8 @@ function TOT.UnitTimer(button)
     text:SetText(button.FlareUI_TimerText)
 end
 
--- (11-29, johnivve: still "6s") Blizzard sets the button's script afresh on every new totem
--- (TotemButtonMixin:Update: SetScript("OnUpdate", self.OnUpdate)), which threw a HookScript away. The
+-- Blizzard sets the button's script afresh on every new totem
+-- (TotemButtonMixin:Update: SetScript("OnUpdate", self.OnUpdate)), which throws a HookScript away. The
 -- button's own OnUpdate is hooked instead, so the script Blizzard sets carries the timer. A totem already
 -- running keeps its old script until then: that one takes a HookScript (dropped by the next SetScript, so
 -- the timer never runs twice).
@@ -434,6 +434,21 @@ local function CreatePreview()
     holder.preview = preview
 end
 
+-- The samples in the grid, at the size and look of the settings. Their swipes run from the last
+-- layout (TOT.layoutAt), so samples made later show the same point of the swipe as ones made at login.
+local function LayoutPreview()
+    local preview = holder and holder.preview
+    if not preview then return end
+    local scale, perRow = GetSettings()
+    preview:SetScale(scale)
+    PlaceInGrid(preview.buttons, preview, perRow)
+    local at = TOT.layoutAt or GetTime()
+    for i, b in ipairs(preview.buttons) do
+        StyleTotem(b, b.Cooldown, b.Duration, b.Ring, b.Icon, b.Icon, b.Mask)
+        b.Cooldown:SetCooldown(at - 12 * i, 60)   -- a running sample swipe
+    end
+end
+
 function TOT.SetFaded(out)
     out = out and true or false
     if out == faded then return end
@@ -445,7 +460,12 @@ end
 local function SetPreview(shown)
     if not holder then return end
     shown = shown and ns.EditPreviewing()
-    holder.preview:SetShown(shown)
+    -- (the samples are made the first time they show: most sessions never open Edit Mode)
+    if shown and not holder.preview then
+        CreatePreview()
+        LayoutPreview()
+    end
+    if holder.preview then holder.preview:SetShown(shown) end
     previewing = shown and true or false
     -- live totems step aside while the samples show
     local frame = _G.TotemFrame
@@ -465,12 +485,8 @@ local function ApplyLayout()
     local height = BUTTON + (rows - 1) * RowStep() + (TimerBelow() and TEXT_BELOW or 0)
     holder:SetSize(width * scale, height * scale)
 
-    holder.preview:SetScale(scale)
-    PlaceInGrid(holder.preview.buttons, holder.preview, perRow)
-    for i, b in ipairs(holder.preview.buttons) do
-        StyleTotem(b, b.Cooldown, b.Duration, b.Ring, b.Icon, b.Icon, b.Mask)
-        b.Cooldown:SetCooldown(GetTime() - 12 * i, 60)   -- a running sample swipe
-    end
+    TOT.layoutAt = GetTime()
+    LayoutPreview()
 
     local frame = _G.TotemFrame
     if frame then
@@ -538,10 +554,9 @@ function TOT:Init()
     holder = CreateFrame("Frame", "FlareUI_Totems", UIParent)
     holder:SetFrameStrata("LOW")
     holder:SetClampedToScreen(true)
-    CreatePreview()
     ApplyPosition()
-    LEM:AddFrame(holder, OnFrameMoved, DEFAULT_POSITION, "FlareUI Totems")
-    LEM:AddFrameSettings(holder, BuildSettings())
+    LEM:AddFrame(holder, OnFrameMoved, DEFAULT_POSITION, "FlareUI " .. L["Totems"])
+    LEM:AddFrameSettings(holder, function() return BuildSettings() end)
 
     AdoptTotemFrame()
     ApplyLayout()

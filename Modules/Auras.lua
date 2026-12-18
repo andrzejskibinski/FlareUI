@@ -476,7 +476,13 @@ local function HookButton(button, look)
     ns.SetAuraDurationText(button, durationText, look.timerColor and look.timer ~= "none", look.timerKind)
     pcall(button.ClearDispelTypeTextures, button)
     -- Blizzard tints the border from the colour map, so a secret dispel type is never read by Lua
-    if Enum.CustomAuraButtonDispelTypeTextureStyle then
+    -- A buff's border is the same colour for every type: set once here, not handed to Blizzard, which recoloured it
+    -- on every update of every buff button (12-16, performance audit B3). Debuffs keep their type colours.
+    if look.isDebuff == false and look.colors and look.colors.None then
+        local c = look.colors.None
+        border:SetVertexColor(c.r, c.g, c.b, c.a or 1)
+        border:Show()
+    elseif Enum.CustomAuraButtonDispelTypeTextureStyle then
         local options = {
             style = Enum.CustomAuraButtonDispelTypeTextureStyle.PreserveAsset,
             showAlways = true,
@@ -506,9 +512,85 @@ end
 -- Arrival Animation: the icon fades in while dropping into place. Handed to Blizzard's button, which
 -- plays it as a hidden button is shown, in combat too. Moves and fades only: a scale would draw the
 -- masked icon square
-local ARRIVE_DROP, ARRIVE_TIME = 6, 0.25
+local ARRIVE_DROP, ARRIVE_TIME, ARRIVE_REFRESH = 6, 0.25, 0.5
+-- A re-applied aura (Demonic Knowledge, many times a minute) leaves and comes straight back: an icon
+-- that shows within moments of an aura going is no arrival. Told by the player's UNIT_AURA (removals),
+-- never a script on Blizzard's button: Forever refuses those ("blocked by secret aspects").
+-- Stopping the group in its OnPlay comes too late: Forever re-applies Demonic Knowledge as 20 hidden
+-- auras every ~5 s. Blizzard's container redraws on its next OnUpdate, after this event, so the
+-- animation comes off every button here and goes back once the redraw is over.
+AU.arrivedAt = setmetatable({}, { __mode = "k" })   -- animation group -> when it last started
+AU.arriveButtons = setmetatable({}, { __mode = "k" })   -- buttons with Arrival Animation on
+AU.arriveGen = 0
+-- whether a UNIT_AURA payload removed any aura (called through pcall: the payload may be locked)
+function AU.AnyRemoved(info)
+    return info and info.removedAuraInstanceIDs and #info.removedAuraInstanceIDs > 0
+end
+-- While auras are secret (a fight) Blizzard's buttons refuse the animation calls: each one failed, twice per button
+-- for every aura that went (12-16). The animation stays as it is then, and goes back on once they can be touched.
+function AU.Locked()
+    if not (C_Secrets and C_Secrets.ShouldAurasBeSecret) then return false end
+    local ok, secret = pcall(C_Secrets.ShouldAurasBeSecret)
+    return ok and secret == true
+end
+function AU.RestoreArrival(gen)
+    if gen ~= AU.arriveGen then return end   -- another aura went since: its own timer puts them back
+    if AU.Locked() then C_Timer.After(1, function() AU.RestoreArrival(gen) end) return end
+    AU.arriveOff = nil
+    for button in pairs(AU.arriveButtons) do
+        if button.FlareUI_Arrive then pcall(button.AddAuraShownAnimation, button, button.FlareUI_Arrive) end
+    end
+end
+function AU.AuraGone()
+    local now = GetTime()
+    AU.auraGoneAt = now
+    -- (a fight: nothing can be taken off. The generation stays, so a put-back still waiting runs after it)
+    if AU.Locked() then return end
+    AU.arriveGen = AU.arriveGen + 1
+    -- Arrival Animation off everywhere, nothing taken off and nothing playing: no animation to take off or
+    -- put back, so no timer (the player's auras go many times a minute). A button switched on in the next
+    -- moments still has its first play stopped (ArrivalStarted reads auraGoneAt).
+    if not AU.arriveOff and not next(AU.arriveButtons) and not next(AU.arrivedAt) then return end
+    if not AU.arriveOff then
+        AU.arriveOff = true
+        for button in pairs(AU.arriveButtons) do
+            if button.FlareUI_Arrive then pcall(button.RemoveAuraShownAnimation, button, button.FlareUI_Arrive) end
+        end
+    end
+    local gen = AU.arriveGen
+    C_Timer.After(ARRIVE_REFRESH, function() AU.RestoreArrival(gen) end)
+    -- the container may show the returning icon before this event reaches us: stop what started this frame
+    for g, at in pairs(AU.arrivedAt) do
+        if at == now then
+            local ok, playing = pcall(g.IsPlaying, g)
+            if ok and playing == true then pcall(g.Stop, g) end
+        end
+        AU.arrivedAt[g] = nil
+    end
+end
+-- The player's UNIT_AURA is heard only while some button has Arrival Animation on: with it off everywhere,
+-- each of the player's aura changes woke the frame for nothing. (12-16, performance audit B8 / U12)
+function AU.SyncArrivalEvent()
+    local events = AU.arrivalEvents
+    if not events then return end   -- (Init sets it up, then calls this once)
+    local want = next(AU.arriveButtons) ~= nil
+    if AU.arrivalListening == want then return end
+    AU.arrivalListening = want
+    if want then
+        pcall(events.RegisterUnitEvent, events, "UNIT_AURA", "player")
+    else
+        events:UnregisterEvent("UNIT_AURA")
+    end
+end
+local function ArrivalStarted(g)
+    local now = GetTime()
+    if AU.auraGoneAt and now - AU.auraGoneAt < ARRIVE_REFRESH then g:Stop() return end
+    AU.arrivedAt[g] = now
+end
 local function SetArrival(button, on)
     pcall(button.ClearAuraShownAnimations, button)
+    AU.arriveButtons[button] = on and true or nil
+    AU.SyncArrivalEvent()
     if not on then return end
     local g = button.FlareUI_Arrive
     if not g then
@@ -533,7 +615,9 @@ local function SetArrival(button, on)
         fade:SetDuration(ARRIVE_TIME)
         fade:SetOrder(2)
         button.FlareUI_Arrive = g
+        g:SetScript("OnPlay", ArrivalStarted)   -- (our own group: fine, unlike the button)
     end
+    if AU.arriveOff then return end   -- an aura just went: AU.RestoreArrival adds it
     pcall(button.AddAuraShownAnimation, button, g)
 end
 
@@ -637,8 +721,32 @@ local function GridSize(kdb)
     return width, height
 end
 
+-- Growth: Left, Right or Centre. Centre fills to the right from the container's left edge, and the container,
+-- which the client sizes to what it shows (secret in a fight, never read here), sits on the frame's top or
+-- bottom middle, so the row stays centred however many icons there are. The weapon enchants and the room the
+-- lead group keeps for them are part of that row, so they stay at its start (AU.PlaceEnchants).
+function AU.Centred(kdb) return kdb.grow == "CENTER" end
+function AU.GrowsRight(kdb) return kdb.grow == "RIGHT" or kdb.grow == "CENTER" end
+
 local function StartCorner(kdb)
-    return ((kdb.wrap == "UP") and "BOTTOM" or "TOP") .. ((kdb.grow == "RIGHT") and "LEFT" or "RIGHT")
+    return ((kdb.wrap == "UP") and "BOTTOM" or "TOP") .. (AU.GrowsRight(kdb) and "LEFT" or "RIGHT")
+end
+
+-- Edit Mode: where sample i (from 0, the sample enchants first) of total goes. Centred, as the real container:
+-- as wide as its longest row and centred on the frame, the rows starting at its left edge.
+function AU.PreviewSpot(kdb, i, total)
+    local size, spacing = kdb.size or 30, kdb.spacing or 6
+    local perRow = math_max(1, kdb.perRow or 12)
+    local col, row = i % perRow, math_floor(i / perRow)
+    local up = kdb.wrap == "UP"
+    local y = row * (CellHeight(size) + spacing) * (up and 1 or -1)
+    if AU.Centred(kdb) then
+        local cols = math_max(1, math_min(total, perRow))
+        local edge = up and "BOTTOM" or "TOP"
+        return edge .. "LEFT", edge, -(cols * size + (cols - 1) * spacing) / 2 + col * (size + spacing), y
+    end
+    local corner = StartCorner(kdb)
+    return corner, corner, col * (size + spacing) * (AU.GrowsRight(kdb) and 1 or -1), y
 end
 
 -- Edit Mode: plain sample frames in every slot up to "Max Icons"
@@ -652,11 +760,7 @@ function UpdatePreview(kind)
     local leading = (editing and not KINDS[kind].isDebuff) and #AU.PREVIEW_ENCHANTS or 0
     local count = editing and math_max(0, (kdb.max or 32) - leading) or 0
     local look = editing and Look(kind)
-    local size, spacing = kdb.size or 30, kdb.spacing or 6
-    local perRow = math_max(1, kdb.perRow or 12)
-    local corner = StartCorner(kdb)
-    local stepX = (size + spacing) * (kdb.grow == "RIGHT" and 1 or -1)
-    local stepY = (CellHeight(size) + spacing) * (kdb.wrap == "UP" and 1 or -1)
+    local total = count + leading
     local icons = PREVIEW_ICONS[kind]
     local now = GetTime()
 
@@ -676,9 +780,9 @@ function UpdatePreview(kind)
             sample.FlareUI_Duration:SetText(PREVIEW_TIMES[(i - 1) % #PREVIEW_TIMES + 1])
             -- staggered long cooldowns show the swipe
             sample.FlareUI_Cooldown:SetCooldown(now - (i * 37) % 300, 300)
-            local col, row = (i - 1 + leading) % perRow, math_floor((i - 1 + leading) / perRow)
+            local point, relative, x, y = AU.PreviewSpot(kdb, i - 1 + leading, total)
             sample:ClearAllPoints()
-            sample:SetPoint(corner, holder, corner, col * stepX, row * stepY)
+            sample:SetPoint(point, holder, relative, x, y)
             sample:Show()
         elseif sample then
             sample:Hide()
@@ -691,9 +795,7 @@ end
 function AU.PreviewEnchants(kind, holder, kdb, look)
     holder.previewEnchants = holder.previewEnchants or {}
     local list = (look and not KINDS[kind].isDebuff) and AU.PREVIEW_ENCHANTS or {}
-    local corner = StartCorner(kdb)
-    local size, spacing = kdb.size or 30, kdb.spacing or 6
-    local step = (size + spacing) * ((kdb.grow == "RIGHT") and 1 or -1)
+    local total = math_max(kdb.max or 32, #list)
     local now = GetTime()
     for i = 1, math_max(#list, #holder.previewEnchants) do
         local e, sample = list[i], holder.previewEnchants[i]
@@ -708,8 +810,9 @@ function AU.PreviewEnchants(kind, holder, kdb, look)
             sample.FlareUI_Count:SetText(e.count or "")
             sample.FlareUI_Duration:SetText(e.time)
             sample.FlareUI_Cooldown:SetCooldown(now - 600 * i, 3600)
+            local point, relative, x, y = AU.PreviewSpot(kdb, i - 1, total)
             sample:ClearAllPoints()
-            sample:SetPoint(corner, holder, corner, (i - 1) * step, 0)
+            sample:SetPoint(point, holder, relative, x, y)
             sample:Show()
         elseif sample then
             sample:Hide()
@@ -722,7 +825,9 @@ local function LayoutPrivateAnchors(holder, kdb)
     if not (C_UnitAuras and C_UnitAuras.AddPrivateAuraAnchor) then return end
     holder.privateAnchors = holder.privateAnchors or {}
     local size, spacing = kdb.size or 30, kdb.spacing or 6
-    local up, right = kdb.wrap == "UP", kdb.grow == "RIGHT"
+    local up, right, centred = kdb.wrap == "UP", AU.GrowsRight(kdb), AU.Centred(kdb)
+    -- (centred: the row of them centred under the frame)
+    local x0 = centred and -(PRIVATE_COUNT * size + (PRIVATE_COUNT - 1) * spacing) / 2 or 0
     for i = 1, PRIVATE_COUNT do
         local slot = holder.privateAnchors[i]
         if not slot then
@@ -737,9 +842,9 @@ local function LayoutPrivateAnchors(holder, kdb)
         end
         slot:SetSize(size, CellHeight(size))
         slot:ClearAllPoints()
-        local x = (i - 1) * (size + spacing) * (right and 1 or -1)
+        local x = x0 + (i - 1) * (size + spacing) * (right and 1 or -1)
         local corner = (up and "BOTTOM" or "TOP") .. (right and "LEFT" or "RIGHT")
-        local outer = (up and "TOP" or "BOTTOM") .. (right and "LEFT" or "RIGHT")
+        local outer = (up and "TOP" or "BOTTOM") .. (centred and "" or (right and "LEFT" or "RIGHT"))
         slot:SetPoint(corner, holder, outer, x, up and spacing or -spacing)
         slot.Icon:SetSize(size, size)
         slot.Icon:ClearAllPoints()
@@ -808,13 +913,22 @@ end
 
 local function EnchantButton(holder, i)
     holder.enchants = holder.enchants or {}
+    -- Growth Centre hangs the icons from the aura container, which takes only frames made with Blizzard's template
+    -- for it; those can't own a tooltip. So there are two sets, and every other growth keeps plain frames.
+    local hung = holder.enchantsHung and true or false
     local b = holder.enchants[i]
-    if b then return b end
-    b = CreateFrame("Frame", nil, holder)
+    if b and b.FlareUI_Hung == hung then return b end
+    holder.enchantSets = holder.enchantSets or { [true] = {}, [false] = {} }
+    if b then b.enchant = nil b:Hide() end
+    b = holder.enchantSets[hung][i]
+    if b then holder.enchants[i] = b return b end
+    b = hung and ns.AuraPolicy.LayoutFrame("Frame", holder) or CreateFrame("Frame", nil, holder)
+    b.FlareUI_Hung = hung
+    holder.enchantSets[hung][i] = b
     b:EnableMouse(true)
     b:SetScript("OnEnter", function(self)
         if not self.enchant then return end
-        ns.OwnGameTooltip(self, "ANCHOR_BOTTOMLEFT")
+        if hung then ns.OwnGameTooltip(UIParent, "ANCHOR_CURSOR") else ns.OwnGameTooltip(self, "ANCHOR_BOTTOMLEFT") end
         GameTooltip:SetInventoryItem("player", self.enchant.weapon.inv)
         GameTooltip:Show()
     end)
@@ -830,7 +944,13 @@ local function EnchantTimer(holder)
     for _, b in ipairs(holder.enchants or {}) do
         if b:IsShown() and b.enchant then
             local left = math_max(0, b.enchant.expires - now)
-            b.FlareUI_Duration:SetText(ns.FormatAuraTime(left))
+            -- (the text changes once a minute for a long poison: the same text isn't written again every
+            -- half second. 12-16, performance audit B8)
+            local text = ns.FormatAuraTime(left)
+            if b.FlareUI_EnchantText ~= text then
+                b.FlareUI_EnchantText = text
+                b.FlareUI_Duration:SetText(text)
+            end
         end
     end
 end
@@ -847,7 +967,12 @@ local function PlaceContainer(holder, kdb, corner, width)
     local container = holder.container
     local step = (kdb.size or 30) + (kdb.spacing or 6)
     container:ClearAllPoints()
-    container:SetPoint(corner, holder, corner, 0, 0)
+    if AU.Centred(kdb) then
+        local edge = kdb.wrap == "UP" and "BOTTOM" or "TOP"
+        container:SetPoint(edge, holder, edge, 0, 0)
+    else
+        container:SetPoint(corner, holder, corner, 0, 0)
+    end
     pcall(container.SetFlowLayoutMaximumLineSize, container, math_max(step, width))
 end
 
@@ -885,7 +1010,7 @@ function AU.UpdateLead(holder, kdb)
         holder.leadFilter, holder.leadCandidates, holder.leadWidth = lane.filter, lane.candidates, layout.elementWidth
         holder.leadSpacing = spacing
     else
-        -- (05-auras #8) only what changed: each call rebuilds the whole container, which replays Arrival
+        -- only what changed: each call rebuilds the whole container, which replays Arrival
         -- Animation on every buff (a weapon enchant coming or going)
         if holder.leadFilter ~= lane.filter then
             holder.leadFilter = lane.filter
@@ -916,12 +1041,26 @@ function AU.PlaceEnchants(holder, kdb)
     local buttons = holder and holder.enchants
     if not (buttons and kdb) then return end
     local corner = StartCorner(kdb)
-    local step = ((kdb.size or 30) + (kdb.spacing or 6)) * ((kdb.grow == "RIGHT") and 1 or -1)
+    local step = ((kdb.size or 30) + (kdb.spacing or 6)) * (AU.GrowsRight(kdb) and 1 or -1)
+    -- centred: at the start of the container's row, in the room the lead group keeps (only anchored to it:
+    -- its size is never read)
+    local from = AU.Centred(kdb) and holder.container or holder
+    -- the container takes the icons in a fight too (EnchantButton's template). Should the game refuse one all the
+    -- same, it waits at the frame's corner and is tried again after the next fight (PLAYER_REGEN_ENABLED)
     local n = 0
     for _, b in ipairs(buttons) do
         if b.enchant then
-            b:ClearAllPoints()
-            b:SetPoint(corner, holder, corner, n * step, 0)
+            local spot = corner .. (n * step)
+            if b.FlareUI_Spot ~= spot or b.FlareUI_From ~= from then
+                b:ClearAllPoints()
+                if pcall(b.SetPoint, b, corner, from, corner, n * step, 0) then
+                    b.FlareUI_Spot, b.FlareUI_From = spot, from
+                else
+                    b:SetPoint(corner, holder, corner, n * step, 0)
+                    b.FlareUI_Spot, b.FlareUI_From = nil, nil
+                    holder.enchantsPending = true
+                end
+            end
             n = n + 1
         end
     end
@@ -938,22 +1077,47 @@ function AU.ShowEnchants(holder, list, look)
             -- restyled only after a layout (a look or size change), not on
             -- every inventory event: poison charges and durability fire those often in fights
             local stamp = holder.lookStamp or 0
-            if b.FlareUI_LookStamp ~= stamp then StyleButton(b, look); b.FlareUI_LookStamp = stamp end
+            if b.FlareUI_LookStamp ~= stamp then
+                StyleButton(b, look); b.FlareUI_LookStamp = stamp
+                b.FlareUI_EnchantWas, b.FlareUI_EnchantText = nil, nil   -- (restyled: everything written again)
+            end
             local icon = GetInventoryItemTexture("player", e.weapon.inv)
             if GetCVarBool and GetCVarBool("displayTemporaryEnchantIcon") and (e.iconID or 0) > 0 then icon = e.iconID end
-            b.FlareUI_Icon:SetTexture(icon or 134400)
-            b.FlareUI_Border:SetVertexColor(look.colors.None:GetRGBA())
-            b.FlareUI_Count:SetText(e.charges > 1 and tostring(e.charges) or "")
-            b.FlareUI_Cooldown:SetCooldown(e.expires - e.duration, e.duration)
+            icon = icon or 134400
+            -- the same enchant as last time (inventory events come often: poison charges, durability, looting):
+            -- nothing is written again, and the swipe isn't restarted. The end time is read anew each time, so
+            -- it only counts as changed past a second. 12-16, performance audit B5
+            local was = b.FlareUI_EnchantWas
+            if not (was and b:IsShown() and was.icon == icon and was.charges == e.charges and was.duration == e.duration
+                and was.inv == e.weapon.inv and was.type == e.type and math.abs(was.expires - e.expires) < 1) then
+                b.FlareUI_Icon:SetTexture(icon)
+                b.FlareUI_Border:SetVertexColor(look.colors.None:GetRGBA())
+                b.FlareUI_Count:SetText(e.charges > 1 and tostring(e.charges) or "")
+                b.FlareUI_Cooldown:SetCooldown(e.expires - e.duration, e.duration)
+                b.FlareUI_EnchantWas = {
+                    icon = icon, charges = e.charges, duration = e.duration, inv = e.weapon.inv, type = e.type, expires = e.expires,
+                }
+                b:Show()
+            end
             b.enchant = e
-            b:Show()
         elseif b then
-            b.enchant = nil
+            b.enchant, b.FlareUI_EnchantWas, b.FlareUI_EnchantText = nil, nil, nil
             b:Hide()
         end
     end
-    holder:SetScript("OnUpdate", #list > 0 and EnchantOnUpdate or nil)
+    -- (the timer's script set only when the icons come or all go. 12-16, performance audit B5)
+    local ticking = #list > 0
+    if holder.FlareUI_EnchantTicking ~= ticking then
+        holder.FlareUI_EnchantTicking = ticking
+        holder:SetScript("OnUpdate", ticking and EnchantOnUpdate or nil)
+    end
     EnchantTimer(holder)
+end
+-- The look the Buffs frame's enchant icons are styled in: built again only after a layout (holder.lookStamp)
+function AU.EnchantLook(holder, kind)
+    if holder.enchantLook and holder.enchantLookStamp == holder.lookStamp then return holder.enchantLook end
+    holder.enchantLook, holder.enchantLookStamp = Look(kind), holder.lookStamp
+    return holder.enchantLook
 end
 AU.ReadEnchants = ActiveEnchants
 
@@ -961,7 +1125,8 @@ local function UpdateEnchants(kind)
     local holder, kdb = frames[kind], KindDb(kind)
     if not (holder and kdb) or KINDS[kind].isDebuff then return end
     local list = Previewing() and {} or ActiveEnchants()
-    AU.ShowEnchants(holder, list, Look(kind))
+    holder.enchantsHung = AU.Centred(kdb)
+    AU.ShowEnchants(holder, list, AU.EnchantLook(holder, kind))
     AU.PlaceEnchants(holder, kdb)
     -- the buffs make room (combat included)
     if #list ~= (holder.leadCount or 0) then
@@ -990,7 +1155,7 @@ local function LayoutKind(kind)
     pcall(container.SetFlowLayoutAxis, container, AnchorUtil.FlowLayoutAxis.Horizontal)
     pcall(container.SetFlowLayoutAnchorPoint, container, corner)
     pcall(container.SetFlowLayoutGrowthDirection, container,
-        kdb.grow == "RIGHT" and AnchorUtil.FlowDirection.Right or AnchorUtil.FlowDirection.Left,
+        AU.GrowsRight(kdb) and AnchorUtil.FlowDirection.Right or AnchorUtil.FlowDirection.Left,
         kdb.wrap == "UP" and AnchorUtil.FlowDirection.Up or AnchorUtil.FlowDirection.Down)
     PlaceContainer(holder, kdb, corner, width)
     pcall(container.SetFlowLayoutPadding, container, 0, 0, 0, 0)
@@ -1013,6 +1178,7 @@ local function LayoutKind(kind)
     local key, err = ns.AuraGroups.Add(container, holder.auraGroups, kind, ns.AuraGroups.Sig(look), lane.filter, {
         maxFrameCount = AU.BuffRoom(holder, kdb),
         candidateFilters = lane.candidates,   -- Hide Auras
+        styleAll = true,   -- (its maximum follows the weapon enchants, set outside ns.AuraGroups.Add)
         -- Aura Ordering (Order Applied by default); the container compares, never addon code
         sortMethod = sortMethod, sortDirection = sortDirection,
         initializeFrame = function(button)
@@ -1023,7 +1189,7 @@ local function LayoutKind(kind)
         end,
         layout = layout,
     })
-    if not key then print("|cffff0000FlareUI:|r aura frame failed: " .. tostring(err)) end
+    if not key then ns.Print("aura frame failed: " .. tostring(err), true) end
     holder.groupKey = key
     ns.AuraGroups.Finish(container, holder.auraGroups)
 
@@ -1070,6 +1236,7 @@ end
 --------------------------------------------------
 local GROW_VALUES = {
     { text = L["Left"],  value = "LEFT",  isRadio = true },
+    { text = L["Centre"], value = "CENTER", isRadio = true },
     { text = L["Right"], value = "RIGHT", isRadio = true },
 }
 local WRAP_VALUES = {
@@ -1125,7 +1292,9 @@ function AU.StyleIcon(holder, texture, p, round)
         if region ~= p.border and region.GetAtlas and region:GetAtlas() == BLIZZARD_ICON_OVERLAY then region:SetAlpha(0) end
     end
     if not p.border then
-        local frame = CreateFrame("Frame", nil, holder)
+        -- (an icon placed by aura containers, as Buff Reminders' Your Buffs in a fight, passes Blizzard's
+        -- layout template for its own frames)
+        local frame = CreateFrame("Frame", nil, holder, holder.fuiLayoutTemplate)
         frame:SetAllPoints(holder)
         frame:SetFrameLevel(holder:GetFrameLevel() + 2)
         p.border = frame:CreateTexture(nil, "OVERLAY", nil, 1)
@@ -1210,7 +1379,7 @@ local function CreateHolder(kind)
 
     frames[kind] = holder
     LEM:AddFrame(holder, OnFrameMoved, info.default, info.label)
-    LEM:AddFrameSettings(holder, BuildSettings(kind))
+    LEM:AddFrameSettings(holder, function() return BuildSettings(kind) end)
     return holder
 end
 
@@ -1263,7 +1432,7 @@ function AU:Init()
     end
     for _, kind in ipairs(KIND_ORDER) do
         if not CreateHolder(kind) then
-            print("|cffff0000FlareUI:|r Buffs / Debuffs could not create their frames.")
+            ns.Print("Buffs and Debuffs could not create their frames.", true)
             return
         end
     end
@@ -1302,7 +1471,16 @@ function AU:Init()
     -- no weapon event follows the resurrection (an enchant still on would lose its icon)
     local AFTER_DEATH = { PLAYER_DEAD = true, PLAYER_ALIVE = true, PLAYER_UNGHOST = true, PLAYER_ENTERING_WORLD = true }
     for event in pairs(AFTER_DEATH) do pcall(events.RegisterEvent, events, event) end
-    events:SetScript("OnEvent", function(_, event)
+    -- Arrival Animation's refresh check: the player's UNIT_AURA, while a button has it on (AU.SyncArrivalEvent)
+    AU.arrivalEvents = events
+    AU.SyncArrivalEvent()
+    events:SetScript("OnEvent", function(_, event, _, info)
+        if event == "UNIT_AURA" then
+            -- (as Blizzard's own bars read it: removedAuraInstanceIDs ~= nil and #... > 0)
+            local ok, gone = pcall(AU.AnyRemoved, info)
+            if ok and gone then AU.AuraGone() end
+            return
+        end
         if AFTER_DEATH[event] then
             UpdateEnchants("buffs")
             C_Timer.After(1, function() UpdateEnchants("buffs") end)
@@ -1318,6 +1496,12 @@ function AU:Init()
         if event ~= "PLAYER_REGEN_ENABLED" then
             UpdateEnchants("buffs")
             return
+        end
+        -- enchant icons the game refused to place (AU.PlaceEnchants)
+        local buffs = frames.buffs
+        if buffs and buffs.enchantsPending then
+            buffs.enchantsPending = nil
+            AU.PlaceEnchants(buffs, KindDb("buffs"))
         end
         for frame in pairs(unparked) do
             ParkBlizzard(frame)

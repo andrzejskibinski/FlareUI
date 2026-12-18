@@ -209,8 +209,9 @@ function PGT.ShowHighlight(index)
     end
     hl.owner = f
     hl:ClearAllPoints()
-    hl:SetPoint("TOPLEFT", f, "TOPLEFT", -1, 1)
-    hl:SetPoint("BOTTOMRIGHT", f, "BOTTOMRIGHT", 1, -1)
+    local box = f.Body or f   -- (a party pet's button is taller than what shows: PartyFrames.lua PF.SlideBody)
+    hl:SetPoint("TOPLEFT", box, "TOPLEFT", -1, 1)
+    hl:SetPoint("BOTTOMRIGHT", box, "BOTTOMRIGHT", 1, -1)
     hl:SetFrameLevel(f:GetFrameLevel() + 30)
     hl:Show()
 end
@@ -222,7 +223,7 @@ end
 --------------------------------------------------
 -- STATE (attributes and frame refs change out of combat only; queued for its end otherwise)
 --------------------------------------------------
--- Party and raid frames register their unit buttons here (not pets, targets or the main tanks)
+-- Party and raid frames register their unit buttons here, and the party pets (not targets or the main tanks)
 function PGT.Add(button)
     if not button or PGT.known[button] then return end
     PGT.known[button] = true
@@ -274,8 +275,9 @@ function PGT.Sync()
     PGT.SyncStart()
 end
 
--- Out of combat the first D-pad press starts from the current target's frame, as Blizzard's does;
--- in combat it starts from the frame selected last
+-- Out of combat the first D-pad press starts from the current target's frame, as Blizzard's does.
+-- A fight starting forgets that pick (the combat state driver in Setup), so the first press in a fight
+-- takes the top-left frame; after that it moves from the frame selected last
 function PGT.SyncStart()
     local w = PGT.watcher
     if not w or InCombatLockdown() then return end
@@ -319,6 +321,8 @@ function PGT.Setup()
     w:SetAttribute("_onshow", PGT.SHOW_SNIPPET .. [[ if BOUND then self:CallMethod("FlareBound", true) end ]])
     w:SetAttribute("_onhide", [[ self:CallMethod("FlareBound", false) ]] .. PGT.HIDE_SNIPPET)
     PGT.watcher = w
+    w:SetAttribute("_onstate-flarecombat", [[ if newstate == "1" then SEL = nil end ]])
+    RegisterStateDriver(w, "flarecombat", "[combat] 1; 0")
 
     -- the D-pad clicks this while bound; parked off screen, a binding click needs no visible button
     local nav = CreateFrame("Button", PGT.NAV_NAME, UIParent, "SecureActionButtonTemplate")
@@ -337,9 +341,8 @@ end
 
 PGT.events = CreateFrame("Frame")
 PGT.events:SetScript("OnEvent", function(_, event, arg1)
-    -- (Taylor: LB + D-pad did nothing) set up at login only, it missed a Gamepad UI that comes on
-    -- later (a controller picked up after logging in): it tries again on every switch into it and
-    -- after each loading screen
+    -- set up at login only, it would miss a Gamepad UI that comes on later (a controller picked up
+    -- after logging in): it tries again on every switch into it and after each loading screen
     if event == "PLAYER_LOGIN" or event == "PLAYER_ENTERING_WORLD" then
         PGT.Setup()
     elseif event == "INPUT_DEVICE_INTERFACE_TRANSITION" then

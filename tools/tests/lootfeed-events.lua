@@ -4,7 +4,10 @@ local function noop() end
 local callbacks, edit = {}, { SettingType = { Slider = "slider" } }
 function edit:GetActiveLayoutName() return "Modern" end
 function edit:AddFrame(_, move) self.move = move end
-function edit:AddFrameSettings(_, settings) self.scale = settings[1] end
+function edit:AddFrameSettings(_, settings)
+    if type(settings) == "function" then settings = settings(nil) end -- builders, as the library builds them
+    self.scale = settings[1]
+end
 function edit:RegisterCallback(event, fn) callbacks[event] = fn end
 env.LibStub = function(name) assert(name == "FlareEditMode"); return edit end
 env.LOOT_ITEM_SELF_MULTIPLE = "Received (%2$d) %1$s."
@@ -51,7 +54,8 @@ callbacks.exit()
 assert(holder:IsShown() and holder:GetFrameStrata() == "FULLSCREEN_DIALOG", "out of Edit Mode: above every window again")
 
 local function textIs(text)
-    return ui:find(function(w) return w:GetParent() == holder and w:IsVisible() and w.text and w.text:GetText() == text end)
+    -- the line's own text, before Owned Count's "(25 in bags)"
+    return ui:find(function(w) return w:GetParent() == holder and w:IsVisible() and w.text and (w.base or w.text:GetText()) == text end)
 end
 local function loot(text, guid)
     ui:emit("CHAT_MSG_LOOT", text, nil, nil, nil, nil, nil, nil, nil, nil, nil, nil, guid)
@@ -66,16 +70,20 @@ assert(holder:GetPoint() == "BOTTOM" and select(4, holder:GetPoint()) == 500 and
 ui.cursorX, ui.cursorY = 100, 200
 loot("Received " .. linen .. ".")
 assert(textIs("Linen Cloth x3") == cloth and select(4, holder:GetPoint()) == 500)
--- Owned Count (on by default): how many you have, on the icon; again after the bags update
-assert(cloth.owned:IsShown() and tostring(cloth.owned:GetText()) == "12")
-assert(cloth.owned:IsShown() and tostring(cloth.owned:GetText()) == "12")
+-- Owned Count (on by default): how many you have, in the text after the looted amount, in grey;
+-- again after the bags update. No number in the icon's corner (it read as the amount looted).
+assert(cloth.text:GetText() == "Linen Cloth x3 |cff999999(12 in bags)|r", tostring(cloth.text:GetText()))
+assert(cloth.owned == nil, "no corner number")
 env.C_Item.GetItemCount = function(id) return id == 1 and 15 or 0 end
 ui:emit("BAG_UPDATE_DELAYED")
-assert(tostring(cloth.owned:GetText()) == "15")
+assert(cloth.text:GetText() == "Linen Cloth x3 |cff999999(15 in bags)|r")
 db.lootFeedOwned = false
 feed.UpdateAllOwned()
-assert(not cloth.owned:IsShown(), "Owned Count off hides it")
+assert(cloth.text:GetText() == "Linen Cloth x3", "Owned Count off: only the looted amount")
 db.lootFeedOwned = nil
+feed.UpdateAllOwned()
+loot("Received " .. linen .. ".")
+assert(cloth.text:GetText() == "Linen Cloth x4 |cff999999(15 in bags)|r", "a repeat keeps both numbers")
 loot("Received |Hitem:2|h[Junk]|h.")
 assert(not textIs("Junk"))
 loot("Different locale " .. rare .. " × 4", "Other")
@@ -94,7 +102,7 @@ ui:emit("PLAYER_MONEY")
 assert(not textIs("1200c"), "money waits for a loot chat event")
 ui:emit("CHAT_MSG_MONEY")
 local money = assert(textIs("1200c"))
-assert(not money.icon:IsShown() and not money.border:IsShown() and not money.owned:IsShown())
+assert(not money.icon:IsShown() and not money.border:IsShown() and money.text:GetText() == "1200c")
 ui.time = 102
 ui:emit("CHAT_MSG_MONEY")
 cash = 11240
@@ -137,4 +145,36 @@ callbacks.enter()
 assert(holder.preview:IsShown() and holder.preview.lines[1].text:GetText() == "Linen Cloth x2")
 callbacks.exit()
 assert(not holder.preview:IsShown() and holder:GetPoint() == "TOP")
+-- Line Time: 3 s (or unset) keeps the old speed; longer = a slower rise and a longer life
+do
+    local rise, life = feed.Timing()
+    assert(rise == 40 and life == 4.5, "default: the old speed")
+    db.lootFeedTime = 3
+    rise, life = feed.Timing()
+    assert(rise == 40 and life == 4.5, "3 s: the old speed")
+    db.lootFeedTime = 10
+    rise, life = feed.Timing()
+    assert(math.abs(rise * 10 - (132 - 18)) < 1e-6 and life == 10.8, "10 s: rises through the feed in 10 s")
+    db.lootFeedTime = 99
+    rise = feed.Timing()
+    assert(math.abs(rise * 15 - (132 - 18)) < 1e-6, "capped at 15 s")
+    loot("Received " .. linen .. ".")
+    holder:RunScript("OnUpdate", 5)
+    assert(textIs("Linen Cloth"), "still up after 5 s at Line Time 15")
+    holder:RunScript("OnUpdate", 11)
+    assert(not textIs("Linen Cloth"), "gone after its time")
+    db.lootFeedTime = nil
+end
+-- At the Cursor with a Scale: the feed starts at the pointer; its offsets are in the holder's own,
+-- scaled units
+do
+    db.lootFeedPosition = nil
+    assert(holder:GetEffectiveScale() == 1.25)
+    ui.cursorX, ui.cursorY = 500, 320
+    loot("Received " .. linen .. ".")
+    local point, _, _, x, y = holder:GetPoint()
+    assert(point == "BOTTOMRIGHT" and x == 500 / 1.25 - 18 and y == 320 / 1.25 - 8,
+        "a scaled feed starts at the pointer: " .. tostring(x) .. ", " .. tostring(y))
+    holder:RunScript("OnUpdate", 20)
+end
 print("PASS: loot feed localization, aggregation, money pairing, placement and Edit Mode")

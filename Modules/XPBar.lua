@@ -55,7 +55,7 @@ end
 -- "Bar Texture" choices: FlareUI's bars, a divider, then other addons' (the settings page reads them)
 local function TextureValues()
     local values = {}
-    for _, name in ipairs({ "FlareUI Flat", "FlareUI Dark", "FlareUI Light", "FlareUI Striped" }) do
+    for _, name in ipairs({ "FlareUI Flat", "FlareUI Dark", "FlareUI Light", "FlareUI Striped", "FlareUI Shield" }) do
         if LSM:IsValid("statusbar", name) then values[#values + 1] = { text = name, value = name, isRadio = true } end
     end
     local others = ns.AddonMedia("statusbar")
@@ -88,7 +88,7 @@ end
 --   double: both the whole width, the second below the first, as Blizzard stacks its two bars
 --------------------------------------------------
 local FLARE_NAME    = "FlareUI_XPBar"
-local FLARE_LABEL   = "FlareUI XP Bar"
+local FLARE_LABEL   = "FlareUI " .. L["XP Bar"]
 local FLARE_INSET   = 4                        -- the fill starts this far in, inside the border's line
 local FLARE_DEFAULT = { point = "TOP", x = 0, y = -1 }
 -- Blizzard's rested XP pip (10 x 14)
@@ -254,6 +254,8 @@ function Read.rep(data)
     local low, high, value = data.currentReactionThreshold or 0, data.nextReactionThreshold or 1, data.currentStanding or 0
     local reaction, color = data.reaction or 4, nil
     local capped = false
+    local friend = C_GossipInfo.GetFriendshipReputation(factionID)
+    local isFriend = friend and friend.friendshipFactionID and friend.friendshipFactionID > 0
     if C_Reputation.IsFactionParagonForCurrentPlayer and C_Reputation.IsFactionParagonForCurrentPlayer(factionID) then
         local current, threshold, _, rewardPending = C_Reputation.GetFactionParagonInfo(factionID)
         low, high, value = 0, threshold or 1, (current or 0) % (threshold or 1)
@@ -263,8 +265,7 @@ function Read.rep(data)
         low, high, value = 0, major and major.renownLevelThreshold or 1, major and major.renownReputationEarned or 0
         color = XPB.Color("renown")
     else
-        local friend = C_GossipInfo.GetFriendshipReputation(factionID)
-        if friend and friend.friendshipFactionID and friend.friendshipFactionID > 0 then
+        if isFriend then
             reaction = 5
             if friend.nextThreshold then
                 low, high, value = friend.reactionThreshold, friend.nextThreshold, friend.standing
@@ -281,8 +282,7 @@ function Read.rep(data)
     if not color then color = XPB.Color(STANDING_BY_REACTION[reaction] or "repNeutral") end
     -- the standing's name, as Blizzard's reputation panel shows it
     local standing
-    local friend = C_GossipInfo.GetFriendshipReputation(factionID)
-    if friend and friend.friendshipFactionID and friend.friendshipFactionID > 0 then
+    if isFriend then
         standing = friend.reaction
     else
         standing = GetText and GetText("FACTION_STANDING_LABEL" .. reaction, UnitSex("player")) or nil
@@ -305,7 +305,7 @@ function Read.honor()
     }
 end
 
--- Show Pet XP (hunters; unie): the pet's XP, as Blizzard's Pet tab shows it (GetPetExperience). nil
+-- Show Pet XP (hunters): the pet's XP, as Blizzard's Pet tab shows it (GetPetExperience). nil
 -- with no pet out: the second section is then picked as before
 function Read.pet()
     if not (GetPetExperience and UnitExists("pet")) then return nil end
@@ -507,9 +507,13 @@ local function CreateSection(parent)
     for i = 1, BUBBLES - 1 do
         local dark = section:CreateTexture(nil, "OVERLAY", nil, 1)
         dark:SetColorTexture(0, 0, 0, BUBBLE_DARK)
+        dark:SetSnapToPixelGrid(false)
+        dark:SetTexelSnappingBias(0)
         dark:Hide()
         local light = section:CreateTexture(nil, "OVERLAY", nil, 1)
         light:SetColorTexture(1, 1, 1, BUBBLE_LIGHT)
+        light:SetSnapToPixelGrid(false)
+        light:SetTexelSnappingBias(0)
         light:Hide()
         section.Bubbles[i] = { dark, light }
     end
@@ -525,8 +529,7 @@ local function BubbleCount(value)
     return 0
 end
 
--- The dividers on whole screen pixels, one pixel each side of every bubble's edge; laid out again only
--- when the width, the UI scale or the count changes
+-- Snap each boundary in screen space: the section's left edge can be between pixels.
 local function LayoutBubbles(section, width)
     local db = GetDb()
     local count = BubbleCount(db and db.bubbles)
@@ -534,15 +537,17 @@ local function LayoutBubbles(section, width)
     local spec = section:GetParent().fuiSample and ns.SettingsPreview and ns.SettingsPreview.activeSpec
     if spec and spec.key == "ab.xpBubbles" and spec.value ~= nil then count = BubbleCount(spec.value) end
     local px = ns.PixelSize(section)
-    local key = count > 0 and (count .. ":" .. width .. ":" .. px) or "off"
+    local left = (section:GetLeft() or 0) / px
+    local phase = left - math.floor(left)
+    local key = count > 0 and (count .. ":" .. width .. ":" .. px .. ":" .. phase) or "off"
     if section.ftBubbles == key then return end
     section.ftBubbles = key
-    local total = math.floor(width / px + 0.5)
+    local total = width / px
     for i, pair in ipairs(section.Bubbles) do
         local dark, light = pair[1], pair[2]
         local on = i < count
         if on then
-            local x = math.floor(total * i / count + 0.5) * px
+            local x = (math.floor(phase + total * i / count + 0.5) - phase) * px
             dark:ClearAllPoints()
             dark:SetPoint("TOPLEFT", section, "TOPLEFT", x - px, 0)
             dark:SetPoint("BOTTOMLEFT", section, "BOTTOMLEFT", x - px, 0)
@@ -557,6 +562,57 @@ local function LayoutBubbles(section, width)
     end
 end
 
+-- Quest previews take priority over the rested bonus. The highlight stays at actual XP.
+local function DrawRested(section, info, width, fraction)
+    if section.RestBand then
+        section.RestBand:Hide()
+        section.XPEdge:Hide()
+    end
+    if not info.rested or info.rested <= 0 or info.max <= 0 then
+        section.Rested:Hide()
+        return
+    end
+
+    local style = GetDb().restStyle
+    local spec = section:GetParent().fuiSample and ns.SettingsPreview and ns.SettingsPreview.activeSpec
+    if spec and spec.key == "ab.xpRestStyle" and spec.value then style = spec.value end
+    local start = (info.value + (info.quest or 0) + (info.questOpen or 0)) / info.max
+    local finish = math.min(1, start + info.rested / info.max)
+    local r, g, b = COLOR_REST_BONUS[1], COLOR_REST_BONUS[2], COLOR_REST_BONUS[3]
+    if style ~= "stripes" then
+        section.Rested:SetWidth(math.max(1, finish * width))
+        section.Rested:SetVertexColor(r, g, b, REST_ALPHA + 0.15)
+        section.Rested:Show()
+        return
+    end
+
+    section.Rested:Hide()
+    if not section.RestBand then
+        section.RestBand = section:CreateTexture(nil, "BORDER", nil, -1)
+        section.RestBand:SetTexture(LSM:Fetch("statusbar", "FlareUI Shield"), "REPEAT", "REPEAT")
+        section.XPEdge = section:CreateTexture(nil, "OVERLAY", nil, 2)
+        section.XPEdge:SetColorTexture(0.75, 0.94, 1, 1)
+    end
+    local px = ns.PixelSize(section)
+    local height = section:GetHeight()
+    local edge = section.XPEdge
+    edge:ClearAllPoints()
+    edge:SetPoint("RIGHT", section, "LEFT", fraction * width, 0)
+    edge:SetSize(2 * px, height)
+    edge:SetShown(fraction * width >= 2 * px)
+
+    -- Tile the 256 x 32 shield texture at a constant density as the bonus shrinks.
+    local band = section.RestBand
+    band:SetShown(finish > start)
+    if finish <= start then return end
+    local span = (finish - start) * width
+    band:ClearAllPoints()
+    band:SetPoint("BOTTOMLEFT", section, "BOTTOMLEFT", start * width, 0)
+    band:SetTexCoord(0, span / (256 * px), 0, height / (32 * px))
+    band:SetVertexColor(r, g, b, 0.85)
+    band:SetSize(span, height)
+end
+
 local function FillSection(section, info, width)
     if not info then section:Hide() return end
     local fraction = info.max > 0 and info.value / info.max or 0
@@ -568,15 +624,7 @@ local function FillSection(section, info, width)
     if smooth and forward and section:IsShown() then section:SetValue(fraction, smooth) else section:SetValue(fraction) end
     local r, g, b = info.color[1], info.color[2], info.color[3]
     section:SetStatusBarColor(r, g, b, 1)
-    -- rested reaches past the quest XP, or the quest layers would hide it
-    if info.rested and info.rested > 0 then
-        local reach = math.min(1, (info.value + (info.quest or 0) + (info.questOpen or 0) + info.rested) / info.max)
-        section.Rested:SetWidth(math.max(1, reach * width))
-        section.Rested:SetVertexColor(COLOR_REST_BONUS[1], COLOR_REST_BONUS[2], COLOR_REST_BONUS[3], REST_ALPHA + 0.15)
-        section.Rested:Show()
-    else
-        section.Rested:Hide()
-    end
+    DrawRested(section, info, width, fraction)
     if info.quest and info.quest > 0 then
         local reach = math.min(1, (info.value + info.quest) / info.max)
         section.Quest:SetWidth(math.max(1, reach * width))
@@ -713,7 +761,7 @@ local function OnFlareMoved(_, layoutName, point, x, y)
     store.point, store.x, store.y = point, math.floor(x + 0.5), math.floor(y + 0.5)
 end
 
--- (bron7 11-30) SNAPPING in Edit Mode (with Snap to Elements on): flush above or below the action bars along the
+-- SNAPPING in Edit Mode (with Snap to Elements on): flush above or below the action bars along the
 -- bottom, centred on them, or against the screen's top or bottom edge. The bars have their own scale, so their
 -- edges are turned into the XP bar's units. Returns the centre to land on, or nil (FlareEditMode's snapper).
 XPB.SNAP = { distance = 12, gap = 0, frames = { "MainActionBar", "MultiBarBottomLeft", "MultiBarBottomRight" } }
@@ -729,8 +777,10 @@ function XPB.SnapTarget(frame)
             bestX, bestY, bestDistance = x, y, distance
         end
     end
-    for _, name in ipairs(S.frames) do
-        local other = _G[name]
+    for n, name in ipairs(S.frames) do
+        -- FlareUI's own bars 1-3 while they're in use (ActionBarsOwn.lua)
+        local own = ns.OwnBars and ns.OwnBars.Holder and ns.OwnBars.Holder("bar" .. n)
+        local other = own or _G[name]
         if other and other:IsShown() and other.GetTop then
             local k = other:GetEffectiveScale() / scale
             local otop, obottom, oleft, oright = other:GetTop(), other:GetBottom(), other:GetLeft(), other:GetRight()

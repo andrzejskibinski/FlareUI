@@ -476,7 +476,7 @@ function ns.ShowImportPicker(payload)
             -- Importing into the active profile bypasses AceDB's profile callbacks.
             if platesChanged and ns.Nameplates then ns.Nameplates:ProfileChanged() end
             f:Hide()
-            ns.ShowDialog("FLAREUI_RELOAD")
+            ns.ShowDialog("FLAREUI_RELOAD_IMPORT")
         else
             local name = FreeName(f.name:GetText())
             if not name then return end
@@ -489,8 +489,17 @@ function ns.ShowImportPicker(payload)
     f:Show()
 end
 
+-- imported into this profile (a new profile asks through the profile switch, Core.lua)
+ns.Dialogs["FLAREUI_RELOAD_IMPORT"] = {
+    text = L["Profile imported. Reload now to load it?"],
+    button1 = L["Reload Now"],
+    button2 = L["Later"],
+    reloads = true,
+    hideOnEscape = true,
+}
+
 ns.Dialogs["FLAREUI_IMPORT_PROFILE"] = {
-    text = L["Paste a FlareUI profile string (Ctrl+V). It becomes a new profile."],
+    text = L["Paste a FlareUI profile string (Ctrl+V). Next, you pick which parts to take."],
     button1 = L["Next"],
     button2 = L["Cancel"],
     hasEditBox = true,
@@ -544,7 +553,7 @@ local MANAGE_W = (PROFILE_W - BUTTON_GAP * 2) / 3
 
 -- what a profile saves, and where the rest comes from (ProfileLayout.lua): a section of its own above
 -- Profile, its title the section's; registered first so the section comes first
--- the warning first, big and red (Malkkav 11-29: players took Blizzard's frames for part of a profile)
+-- the warning first, big and red (players can take Blizzard's frames for part of a profile)
 S:Row{ key = "adv.warning", kind = "text", noTitle = true, alert = true, section = "adv.saves" }
 S:Row{ key = "adv.holds", kind = "text", noTitle = true, section = "adv.saves" }
 
@@ -594,8 +603,8 @@ S:Row{
     },
 }
 
--- (its own section, so players see it matters). Reset Profile first: the safe choice (rilancaster,
--- GitHub #212: Reset FlareUI wiped every character's profiles when one setup went wrong)
+-- (its own section, so players see it matters). Reset Profile first: the safe choice (Reset FlareUI
+-- wipes every character's profiles, when only one setup went wrong)
 S:Row{ key = "adv.resetProfile", kind = "button", center = true, section = "adv.addonReset",
     apply = function()
         local current = ns.db and ns.db:GetCurrentProfile()

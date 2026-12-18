@@ -77,6 +77,13 @@ function edit:RegisterCallback(event, callback) self[event] = callback end
 function edit:Defer() return false end
 function edit:RefreshOpenSettings() self.refreshed = true end
 function edit:AddSystemSettings(system, rows, index) self.settings[system .. "/" .. (index or 0)] = rows end
+-- FlareUI's own frames with settings of their own (the quest tracker here): Fading joins them unbuilt
+edit.own, edit.extended = {}, {}
+function edit:ExtendFrameSettings(frame, extra)
+    if not self.own[frame] then return false end
+    self.extended[frame] = extra
+    return true
+end
 function env.LibStub(name)
     if name == "FlareEditMode" then return edit end
     if name == "AceEvent-3.0" then return { Embed = noop } end
@@ -122,6 +129,7 @@ ns.UnitFrames = {
 local rbHolders = { power = frame(), mana = frame() }
 ns.ResourceBars = { initialized = true, GetHolder = function(_, bar) return rbHolders[bar] end }
 local quest = frame()
+edit.own[quest] = true
 ns.ObjectiveTracker ={ GetFrame = function() return quest end, SetNever = function(self, on) self.never = on end }
 local meter = frame("DamageMeter")
 ns.DamageMeter = { ApplyVisibility = function(self) self.updated = (self.updated or 0) + 1 end }
@@ -143,6 +151,12 @@ assert(vis:GetMinAlpha("chat") == 20 and vis:GetFadeIn("bar1") == "fast")
 assert(not unitButtons.target:IsMouseEnabled() and holders.target:GetAlpha() == 0)
 assert(holders.player:GetAlpha() == 0.15 and holders.pet:GetAlpha() == 0.15 and blizzViewer:GetAlpha() == 0)
 assert(#vis:EditSystems("ab") == 2 and edit.settings["1/1"] and edit.settings["2/3"])
+-- the quest tracker's Fading rows: a builder, run only when its dialog first opens
+local questRows = edit.extended[quest]
+assert(type(questRows) == "function", "not built at login")
+local built = questRows(quest)
+assert(built[1].kind == edit.SettingType.Expander and built[1].name:find("Fading", 1, true) and built[2].name == "Fade Group",
+    "the Fading section when built")
 ui:flushTimers()
 assert(ns.DamageMeter.updated and meter:IsShown())
 
@@ -154,7 +168,7 @@ end
 local function near(value, expected) return math.abs(value - expected) < 0.001 end
 tick(0.25)
 assert(near(a:GetAlpha(), 0.2) and near(b:GetAlpha(), 0.2))
--- (11-30) a button's cooldown flash is its own: the fade never changes it
+-- a button's cooldown flash is its own: the fade never changes it
 assert(aButton.cooldown:GetDrawBling() and not bButton.cooldown:GetDrawBling())
 a.mouseOver = true
 tick(0.1)
@@ -198,7 +212,7 @@ assert(near(holders.player:GetAlpha(), 0.15))
 ui:emit("UNIT_POWER_UPDATE", "player", "MANA")
 assert(holders.player:GetAlpha() == 1)
 state.mana = 1
--- the Power bar (11-28): Not Empty for rage, Missing Power for energy or mana, on your current power;
+-- the Power bar: Not Empty for rage, Missing Power for energy or mana, on your current power;
 -- the Mana bar: Missing Mana
 local SPEC = vis.POWER_SPEC
 assert(SPEC.rivals.power == "notempty" and SPEC.rivals.notempty == "power", "one of the two: the same hidden value")
@@ -265,7 +279,49 @@ state.form = 3
 assert(not vis.ShowRule("unmounted"))
 state.form, state.map = nil, 1453
 assert(vis.ShowRule("unmounted") and vis.ShowRule("city") and not vis.ShowRule("notcity"))
--- (11-29 perf audit) the city answer is kept a second, then asked again
+-- Out of Combat: shows out of a fight, goes in one; with In Combat ticked too, always
+do
+    assert(vis.ShowRule("nocombat") and not vis.ShowRule("combat"), "out of a fight: Out of Combat shows")
+    ui.combat = true
+    assert(not vis.ShowRule("nocombat") and vis.ShowRule("combat"), "in a fight: Out of Combat hides")
+    assert(vis.ShowRule("combat,nocombat"), "both ticked: shows in and out of fights")
+    ui.combat = false
+end
+-- (12-12) Casting: shows while a cast or channel is under way, read by the count of values (they can be secret)
+do
+    local SECRET = {}
+    local casting, channel = nil, nil
+    env.UnitCastingInfo = function() if casting then return casting end end
+    env.UnitChannelInfo = function() if channel then return channel end end
+    assert(not vis.ShowRule("casting"), "nothing cast: hidden")
+    casting = SECRET
+    assert(vis.ShowRule("casting"), "a cast with secret values: shown")
+    casting, channel = nil, SECRET
+    assert(vis.ShowRule("casting"), "a channel: shown")
+    channel = nil
+    -- its events only while some frame has it ticked, each one checks the frames again
+    vis.WatchCasts(true)
+    local watch = vis.castWatch
+    assert(watch.events.UNIT_SPELLCAST_START and watch.events.UNIT_SPELLCAST_CHANNEL_STOP, "the cast events")
+    local marked = false
+    local mark = vis.MarkAllDirty
+    vis.MarkAllDirty = function() marked = true end
+    watch:RunScript("OnEvent", "UNIT_SPELLCAST_START", "player")
+    assert(marked, "a cast starting checks the frames again")
+    vis.MarkAllDirty = mark
+    vis.WatchCasts(false)
+    assert(not watch.events.UNIT_SPELLCAST_START, "none ticked: no cast events")
+    local toks = ns.Conditions.MOUSE_TOKENS
+    for i, t in ipairs(toks) do if t == "casting" then assert(toks[i - 1] == "nocombat", "Casting follows Out of Combat") end end
+end
+-- the Edit Mode and panel lists offer it right after In Combat
+do
+    local toks = ns.Conditions.MOUSE_TOKENS
+    local at
+    for i, t in ipairs(toks) do if t == "nocombat" then at = i end end
+    assert(at and toks[at - 1] == "combat", "Out of Combat follows In Combat")
+end
+-- the city answer is kept a second, then asked again
 do
     local wasMap, wasTime = state.map, ui.time
     state.map = nil
@@ -299,7 +355,7 @@ assert(nearly(run(2), 0.55), "restarted: the first stage again")
 assert(nearly(run(1.5), 0.55), "restarted: the rest runs its full 2 s (it was cut short before)")
 assert(run(1) < 0.55, "then it finishes")
 assert(nearly(run(0.5), 0.2), "down to Faded Opacity")
--- (11-25, #195) Opacity: as see-through as that when it shows, never under its Faded Opacity
+-- Opacity: as see-through as that when it shows, never under its Faded Opacity
 do
     assert(vis:GetMaxAlpha("bar2") == 100)
     vis:SetElementFade("bar2", "maxAlpha", 60)
@@ -316,7 +372,7 @@ do
     for _ = 1, 30 do run(0.2) end
 end
 
--- Fade Delay (11-23): a frame stays its Fade Delay after its last reason to show, then fades
+-- Fade Delay: a frame stays its Fade Delay after its last reason to show, then fades
 vis:SetElementFade("bar2", "fadeOut", "instant")
 assert(vis:GetFadeDelay("bar2") == 0, "0 to start: today's fade")
 vis:SetFadeDelay("bar2", 2)
@@ -341,6 +397,22 @@ assert(hasDelayRow(vis:UnitFrameSettings("player")) and hasDelayRow(vis:UnitFram
 assert(not hasDelayRow(vis:UnitFrameSettings("target")) and not hasDelayRow(vis:UnitFrameSettings("focus")))
 assert(hasDelayRow(vis:ResourceBarSettings("power")) and not hasDelayRow(vis:ResourceBarSettings("swingMain")))
 assert(not hasDelayRow(vis:PlayerCastSettings()))
+-- the separate threat window: a Fade Delay of its own once it fades apart from the meter (Ric 12-15)
+do
+    local function delayRow(rows)
+        for _, row in ipairs(rows) do if row.name == "Fade Delay" then return row end end
+    end
+    local row = assert(delayRow(vis.ElementSettings("threat")), "the threat window has Fade Delay")
+    assert(row.default == 0 and row.get() == 0, "0 to start: today's fade")
+    assert(row.hidden() == true, "Same as Meter: it fades with the meter, by the meter's delay")
+    local was = vis:GetShow("threat")
+    vis:SetShow("threat", "combat")
+    assert(not row.hidden(), "its own Visibility: its own delay")
+    row.set(nil, 4)
+    assert(vis:GetFadeDelay("threat") == 4)
+    row.set(nil, 0)
+    vis:SetShow("threat", was)
+end
 
 -- in a fade group, ticking a condition on one member keeps those only another member has
 vis:SetGroup("bar2", 2)
@@ -351,7 +423,7 @@ vis:SetGroup("bar2", 0)
 vis:SetShow("bar2", "mouseover")
 assert(vis.Toggled("bar2", "combat") == "mouseover,combat")
 
--- A bar faded to nothing that the pointer doesn't bring back takes no clicks (11-24): not during its fade, not
+-- A bar faded to nothing that the pointer doesn't bring back takes no clicks: not during its fade, not
 -- while a fight or a drag could need it, and never on a bar with Mouseover or a Faded Opacity
 vis:SetShow("bar2", "ingroup")
 vis:SetElementFade("bar2", "fadeOut", "instant")
@@ -400,6 +472,26 @@ assert(not bButton:IsMouseEnabled())
 vis:SetShow("bar2", "always")
 assert(bButton:IsMouseEnabled())
 ns.ActionBars = nil
+
+-- the micro menu and the bag bar on Never: see-through and no clicks either, their
+-- buttons found among the children (the menu's sit one level down, in MicroMenu)
+do
+    local box = env.CreateFrame("Frame", "MicroMenuContainer", env.UIParent)
+    local menu = env.CreateFrame("Frame", "MicroMenu", box)
+    local micro = env.CreateFrame("Button", nil, menu)
+    local bags = env.CreateFrame("Frame", "BagsBar", env.UIParent)
+    local backpack = env.CreateFrame("Button", nil, bags)
+    assert(micro:IsMouseEnabled() and backpack:IsMouseEnabled())
+    vis:SetShow("menu", "never")
+    vis:SetShow("bags", "never")
+    vis:Refresh()
+    assert(box:GetAlpha() == 0 and not micro:IsMouseEnabled(), "micro menu on Never takes no clicks")
+    assert(bags:GetAlpha() == 0 and not backpack:IsMouseEnabled(), "bag bar on Never takes no clicks")
+    vis:SetShow("menu", "always")
+    vis:SetShow("bags", "always")
+    vis:Refresh()
+    assert(micro:IsMouseEnabled() and backpack:IsMouseEnabled(), "back to Always: clickable again")
+end
 
 -- Sharp Outline's texts go with a bar faded right out, and come back with it; other outlines are left alone
 do
@@ -476,7 +568,7 @@ db.hideRaidManager = false
 vis:Refresh()
 assert(not manager.FlareUI_Hidden and not vis:ShouldLoad())
 
--- (GitHub #220, OLEDGuard) a gryphon on Always, in no group, follows bar 1's opacity, so whatever dims the bar
+-- (, OLEDGuard) a gryphon on Always, in no group, follows bar 1's opacity, so whatever dims the bar
 -- dims it; with a rule of its own (or a group) it ignores the bar's and fades on that
 do
     local wasOn = profile.actionbars.enabled
@@ -494,7 +586,7 @@ do
     profile.actionbars.enabled = wasOn
     vis:Refresh()
 end
--- (perf 11-30) nothing to poll (no Mouseover, no chat hold): the fader sleeps once settled, and the
+-- nothing to poll (no Mouseover, no chat hold): the fader sleeps once settled, and the
 -- safety tick wakes it for one check
 do
     ui:flushTimers()
@@ -506,5 +598,89 @@ do
     assert(driver:GetScript("OnUpdate"), "the safety tick wakes it")
     tick(0.05)
     assert(driver:GetScript("OnUpdate") == nil, "asleep again after its check")
+end
+-- FlareUI's own action bars: their frames stand in for Blizzard's bars and gryphons while in use
+do
+    local ownBar, ownCap = env.CreateFrame("Frame", nil, env.UIParent), env.CreateFrame("Frame", nil, env.UIParent)
+    local on = false
+    ns.OwnBars = {
+        Active = function() return on end,
+        Holder = function(key) return key == "bar4" and ownBar or nil end,
+        Cap = function(key) return key == "capLeft" and ownCap or nil end,
+    }
+    assert(vis.OwnFrame("bar4") == nil, "Blizzard's bars while ours aren't built")
+    on = true
+    assert(vis.OwnFrame("bar4") == ownBar and vis.OwnFrame("capLeft") == ownCap and vis.OwnFrame("xp") == nil)
+    -- FlareUI's own pet bar: Hide Bars goes to its state driver (ActionBarsSmall.lua reads BarHidden), never
+    -- the secure hide, and Blizzard's bar is left as FlareUI parked it
+    local ownPet, updates = env.CreateFrame("Frame", nil, env.UIParent), 0
+    ns.OwnBars.Holder = function(key) return key == "pet" and ownPet or nil end
+    ns.OwnBars.UpdateVisibilityAll = function() updates = updates + 1 end
+    profile.actionbars.enabled = true
+    db.hidePetBar = true
+    vis:Refresh()
+    assert(updates > 0 and not ownPet.FlareUI_Hidden and vis.OwnFrame("pet") == ownPet)
+    assert(vis.BarHidden("hidePetBar") == true and vis.BarHidden("hideStanceBar") == false and vis.BarHidden(nil) == false)
+    profile.actionbars.enabled = false
+    assert(vis.BarHidden("hidePetBar") == false, "only with Action Bars on")
+    db.hidePetBar = false
+    ns.OwnBars = nil
+end
+-- Opacity works with Always too: the frame shows at it (100 until set, so nothing changes), and the
+-- row shows; Never, Only When in Use, Same as Meter and Blizzard's viewers on Always keep it hidden
+do
+    local function Find(rows, name)
+        for _, row in ipairs(rows) do
+            if row.name == name then return row end
+            if type(row.rows) == "table" then local r = Find(row.rows, name) if r then return r end end
+        end
+    end
+    profile.actionbars.enabled = true   -- (the block above left Action Bars off)
+    vis:SetGroup("bar2", 0)
+    vis:SetShow("bar2", "always")
+    vis:Refresh()
+    assert(b:GetAlpha() == 1, "Always at 100: as before")
+    vis:SetElementFade("bar2", "maxAlpha", 70)
+    assert(near(b:GetAlpha(), 0.7), "Always at its Opacity " .. b:GetAlpha())
+    vis:SetElementFade("bar2", "maxAlpha", nil)
+    assert(b:GetAlpha() == 1)
+    local opacity = Find(vis:ResourceBarSettings("health"), "Opacity")
+    vis:SetShow("rb_health", "always")
+    assert(not opacity.hidden(), "shown on Always")
+    vis:SetShow("rb_health", "never")
+    assert(opacity.hidden(), "hidden on Never")
+    vis:SetShow("rb_health", "combat")
+    assert(not opacity.hidden())
+    vis:SetShow("rb_health", "always")
+    -- Blizzard's viewers on Always: their own Opacity row, so FlareUI's stays out
+    local cdmOpacity = Find(edit.settings["2/3"], "Opacity")
+    vis:SetShow("cdm_buffs", "always")
+    local function CdmHidden() return (cdmOpacity.ownHidden or cdmOpacity.hidden)() end   -- (its own rule, not the folded section)
+    assert(CdmHidden(), "a Cooldown Manager bar on Always: Blizzard's Opacity only")
+    vis:SetShow("cdm_buffs", "combat")
+    assert(not CdmHidden())
+    vis:SetShow("rb_swingMain", "inuse")
+    assert(Find(vis:ResourceBarSettings("swingMain"), "Opacity").hidden(), "hidden on Only When in Use")
+    vis:SetShow("rb_swingMain", "always")
+end
+
+-- the shared Visibility and Fade Group rows read their hover text and choice names from the copy doc
+-- (Never is the list's first name); a frame with its own text keeps it
+do
+    ns.Settings = { Text = function(_, key, field)
+        if key == "ab.bar.show" and field == "desc" then return "When it shows." end
+        if key == "ab.bar.group" and field == "desc" then return "Frames fade together." end
+        if key == "ab.bar.show" and field == "choices" then return { "Nie", "Immer", "Maus" } end
+    end }
+    local rows = vis:ResourceBarSettings("health")
+    assert(rows[1].name == "Fade Group" and rows[1].desc == "Frames fade together.")
+    assert(rows[2].name == "Visibility" and rows[2].desc == "When it shows.")
+    assert(rows[2].values[1].value == "never" and rows[2].values[1].text == "Nie")
+    assert(rows[2].values[2].value == "always" and rows[2].values[2].text == "Immer" and rows[2].values[4].text == "Maus")
+    local player = vis:UnitFrameSettings("player")
+    for _, row in ipairs(player) do
+        if row.name == "Visibility" then assert(row.desc ~= "When it shows.", "the player frame keeps its own text") end
+    end
+    ns.Settings = nil
 end
 print("PASS: visibility migrates fades, groups bars, handles mouse and combat, and restores native opacity")

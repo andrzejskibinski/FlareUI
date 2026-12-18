@@ -741,7 +741,7 @@ function BuildPage.finish(page)
         for _, row in pairs(rows) do row:SetShown(any and true or false) end
         nothing:SetShown(not any)
         local lines = { L["Press |cffffd100Esc|r, then |cffffd100Edit Mode|r, and drag things where you want them"] }
-        if c.np then lines[#lines + 1] = L["Open |cffffd100/fui|r, Nameplates, and pick each unit's look under Plate Setup"] end
+        if c.np then lines[#lines + 1] = L["Open |cffffd100/fui|r, Nameplates, and pick each unit's look under Plate Types"] end
         if c.rm then lines[#lines + 1] = L["Choose a key for your Radial Menu (the page opens after the reload)"] end
         lines[#lines + 1] = L["Type |cffffd100/fui|r whenever you want to change something"]
         tips:SetText(Bullets(lines))
@@ -908,6 +908,8 @@ local function BuildTour()
     end)
     w:RegisterEvent("PLAYER_REGEN_ENABLED")
     w:SetScript("OnEvent", PlaceSecureReload)
+    -- the secure button sits on UIParent: it follows the window once it is dropped
+    w:HookScript("OnDragStop", PlaceSecureReload)
 
     -- the header: the round dog, the page's title and lead, the step and its dots
     local header = CreateFrame("Frame", nil, w)

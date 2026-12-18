@@ -2,8 +2,8 @@ local _, ns = ...
 local L = ns.L
 
 --------------------------------------------------
--- LOOT WINDOW (Bags & Looting > Looting > Loot Window, off; PR #146 by Xentinus)
--- FlareUI's loot window in place of Blizzard's corpse and chest loot window. built
+-- LOOT WINDOW (Bags & Looting > Looting > Loot Window, off)
+-- FlareUI's loot window in place of Blizzard's corpse and chest loot window, built
 -- like the loot roll window: its border and rock at full strength, its font; the item marks follow the
 -- Bags options (Item Level, Junk, BoE, Uncollected, Skin Item Slots), the owned count always shows, and
 -- its own options are Show Free Bag Slots, Growth and Row Order. Items stay in the order they dropped.
@@ -82,20 +82,31 @@ function LW.NameWithCount(name, count)
     return name
 end
 
+function LW.PlumberLoaded()
+    return C_AddOns and C_AddOns.IsAddOnLoaded and C_AddOns.IsAddOnLoaded("Plumber") and true or false
+end
+
+function LW.PlumberOwnsLoot()
+    return LW.PlumberLoaded() and type(_G.PlumberDB) == "table" and _G.PlumberDB.LootUI == true or false
+end
+
 function LW:ShouldLoad()
     local db = GetDb()
+    -- (at every login, so Fonts > Loot Window holds the copy even while the window is off)
+    ns.SeedFont(db, "lootRollFont", "lootWindowFont", "lootWindowFontSeeded")
     return db and ns.BagModuleOn() and db.lootWindow and _G.LootFrame and not ns.IsGamepadUI() and true or false
 end
 
 --------------------------------------------------
 -- THE WINDOW AND ITS ROWS
 -- Built on first use. Rows are pooled by position; a looted row leaves and the ones below move up
--- without moving. Names in the loot roll window's font (tweaks.lootRollFont, small lines two sizes
--- smaller), the title in the Damage Meter's header font, as on the loot roll window.
+-- without moving. Names in the window's own font (tweaks.lootWindowFont, small lines two sizes
+-- smaller; it starts as a copy of the loot roll window's, which it had before: ShouldLoad), the title in the
+-- Damage Meter's header font, as on the loot roll window.
 --------------------------------------------------
 local function StyleText(fs, small)
     local db = GetDb()
-    local font = db and db.lootRollFont or {}
+    local font = db and db.lootWindowFont or {}
     local size = font.size or 12
     if small then size = math.max(6, size - 2) end
     local flags = font.flags or ""
@@ -166,7 +177,7 @@ local function ShowTip(row)
         if GameTooltip:IsOwned(row) then GameTooltip:Hide() end
         return
     end
-    ns.OwnGameTooltip(row, "ANCHOR_RIGHT")
+    ns.OwnGameTooltip(row, ns.ItemTipAnchor(row))
     if data.type == types.Item then
         GameTooltip:SetLootItem(data.slot)
     else
@@ -615,8 +626,8 @@ function LW.EditPreview(on)
     if on and not LW.looting then
         LW.previewing = true
         LW:Show(LW.SampleRows())
-        -- hung from the Edit Mode box, as a real loot is (Place): left where it was built, it sat in the
-        -- middle of the screen, behind Blizzard's Edit Mode dialog
+        -- hung from the Edit Mode box, as a real loot is (Place): left where it was built, it would sit
+        -- in the middle of the screen, behind Blizzard's Edit Mode dialog
         if LW.Place then LW.Place() end
         LW.PreviewMouse(false)   -- (after Show: its first rows are made there)
         LW.FitBox(true)
@@ -694,7 +705,7 @@ function LW:Refresh()
     if current then Render() end
 end
 
--- the window's font (the loot roll window's) and the item levels' (tweaks.bagItemLevelFont), live
+-- the window's font (Fonts > Loot Window) and the item levels' (tweaks.bagItemLevelFont), live
 function LW:ApplyFont()
     for fs, small in pairs(texts) do StyleText(fs, small) end
     StyleTitle()
@@ -912,15 +923,11 @@ local function OnEvent(_, event, a, b)
         -- (a real loot in Edit Mode takes the window from the samples, clicks and all)
         if LW.previewing then LW.previewing = nil; LW.PreviewMouse(true) end
         LW.session = (LW.session or 0) + 1
-        if LW.gamepad or LW.blizzard then return end
+        if LW.gamepad or LW.blizzard or LW.PlumberOwnsLoot() then return end
         OpenSound(b)
-        -- a new loot while the window is still up: its rows, not the old ones
-        if win:IsShown() then
-            ShowSlots()
-            return
-        end
         -- auto loot too: Blizzard's window opens for every loot (LootFrame.lua OnEvent) and its rows
-        -- go as the items are taken, until LOOT_CLOSED hides it
+        -- go as the items are taken, until LOOT_CLOSED hides it. A new loot while the window is still
+        -- up shows its rows, not the old ones.
         ShowSlots()
     elseif event == "BAG_UPDATE_DELAYED" then
         if win:IsShown() then
@@ -959,6 +966,7 @@ end
 -- Mouse off, as Blizzard's), not Blizzard's box beside it; Blizzard's box is see-through and can't be clicked:
 -- frame calls only, none of its Edit Mode fields are written (EditModeManager.lua RefreshLootFrame).
 function LW.EditShown()
+    if LW.PlumberOwnsLoot() then return false end
     local settings = _G.EditModeManagerFrame and _G.EditModeManagerFrame.AccountSettings
     local box = settings and settings.settingsCheckButtons and settings.settingsCheckButtons.LootFrame
     local ticked = not (box and box.IsControlChecked) or box:IsControlChecked()
@@ -968,7 +976,7 @@ function LW.HideBlizzardBox(hide)
     local frame = _G.LootFrame
     if not frame then return end
     frame:SetAlpha(hide and 0 or 1)
-    -- (chiefballsy) its Edit Mode box ignores the frame's alpha (ignoreParentAlpha in
+    -- its Edit Mode box ignores the frame's alpha (ignoreParentAlpha in
     -- EditModeSystemSelectionBaseTemplate), so it needs its own
     if frame.Selection then
         frame.Selection:SetAlpha(hide and 0 or 1)
@@ -986,11 +994,13 @@ function LW:Init()
     LEM:AddFrame(holder, OnMoved, DEFAULTS, L["FlareUI Loot Window"])
     LEM:AddFrameSettings(holder, ns.EditSection("Frame", { ScaleSetting() }))
     LEM:RegisterCallback("layout", function(layoutName) ApplyPosition(layoutName) end)
-    -- Loot Under Mouse: nothing to place, so Edit Mode leaves the frame out (as LootFeed.lua's At the Cursor)
-    LEM:RegisterCallback("enter", function()
-        holder:SetShown(LW.EditShown()); LW.HideBlizzardBox(true)
+    local function SyncEditMode()
+        holder:SetShown(LW.EditShown())
+        LW.HideBlizzardBox(not LW.PlumberOwnsLoot())
         LW.EditPreview(holder:IsShown())
-    end)
+    end
+    -- Loot Under Mouse: nothing to place, so Edit Mode leaves the frame out (as LootFeed.lua's At the Cursor)
+    LEM:RegisterCallback("enter", SyncEditMode)
     LEM:RegisterCallback("exit", function()
         LW.EditPreview(false)
         holder:Show(); ApplyPosition(); LW.HideBlizzardBox(false)
@@ -1006,9 +1016,7 @@ function LW:Init()
     if settings and settings.RefreshLootFrame then
         hooksecurefunc(settings, "RefreshLootFrame", function()
             if not LEM:IsInEditMode() then return end
-            holder:SetShown(LW.EditShown())
-            LW.HideBlizzardBox(true)
-            LW.EditPreview(holder:IsShown())
+            SyncEditMode()
         end)
     end
 
@@ -1038,5 +1046,14 @@ function LW:Init()
     LW.gamepad = false
     LootFrame:UnregisterEvent("LOOT_OPENED")
     LootFrame:UnregisterEvent("LOOT_CLOSED")
+    -- If another loot UI (Plumber) is toggled off mid-session and restores Blizzard's LootFrame events,
+    -- re-mute them so FlareUI resumes owning loot without opening Blizzard's frame alongside it.
+    if LW.PlumberLoaded() and LootFrame.RegisterEvent then   -- (only with Plumber: nothing changes without it)
+        hooksecurefunc(LootFrame, "RegisterEvent", function(frame, ev)
+            if (ev == "LOOT_OPENED" or ev == "LOOT_CLOSED") and not (LW.gamepad or LW.blizzard or LW.PlumberOwnsLoot()) then
+                frame:UnregisterEvent(ev)
+            end
+        end)
+    end
     ApplyInputStyle()   -- (a reload as the group's Master Looter)
 end

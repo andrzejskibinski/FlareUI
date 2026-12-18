@@ -37,7 +37,7 @@ end
 local ns = {
     L = setmetatable({}, { __index = function(_, key) return key end }),
     Settings = { ButtonWidthForText = function(button, default) return math.max(default, #button:GetText() * 8) end },
-    db = { profile = { tweaks = { gamepadPrompt = true, rumbleAlerts = true, rumbleProcs = true } } },
+    db = { profile = { tweaks = { enabled = true, gamepadPrompt = true, rumbleAlerts = true, rumbleProcs = true } } },
 }
 ui:load("Core.lua", ns)
 ui:load("Dialog.lua", ns)
@@ -77,7 +77,7 @@ ns.ShowDialog("EDIT", "profile", data)
 dialog:Hide()
 assert(#actions == 4, "Closing without choosing an answer does not run a callback")
 
--- (12-01 audit CO-2) a second dialog waits its turn instead of replacing the one that is up, and shows once
+-- a second dialog waits its turn instead of replacing the one that is up, and shows once
 -- that one is answered; a waiting one cancelled (a summon that ran out) is dropped with no answer
 do
     local seen = {}
@@ -125,7 +125,7 @@ ui:emit("PLAYER_REGEN_DISABLED")
 assert(dialog.Button1:IsShown())
 dialog.Button1:Click()
 assert(actions[6][1] == "reload" and ns.reloading and secure:GetAlpha() == 0)
--- (11-29) in a fight the reload waits for its end; then the client here refuses it and says so
+-- in a fight the reload waits for its end; then the client here refuses it and says so
 assert(messages[#messages]:find("when this fight ends", 1, true))
 ui.combat = false
 ui:emit("PLAYER_REGEN_ENABLED")
@@ -133,7 +133,7 @@ ui:flushTimers()
 assert(not ns.reloading and messages[#messages]:find("/reload", 1, true))
 assert(not secure:IsShown() and not next(bindings))
 
--- The Gamepad UI (11-23): a reload answered with A must be a secure press, the third answer is X, and a
+-- The Gamepad UI: a reload answered with A must be a secure press, the third answer is X, and a
 -- fight gives A and B back to the game
 do
     gamepad = true
@@ -195,7 +195,12 @@ assert(ns.KeyText(ns.PadBarKey("RT", "PAD1")) == "RT + A" and ns.KeyText("F1") =
 
 ui:emit("PLAYER_ENTERING_WORLD", true)
 ui:flushTimers()
-assert(messages[#messages]:find("7.0.4", 1, true))
+assert(messages[#messages]:find("7.0.4", 1, true) and messages[#messages]:find("/fui", 1, true))
+-- Gamepad Mode Prompt is a Quality of Life option: no prompt with Quality of Life off
+ns.db.profile.tweaks.enabled = false
+ui:emit("GAME_PAD_ACTIVE_CHANGED", true)
+assert(not ns.AnyDialogShown(), "no prompt with Quality of Life off")
+ns.db.profile.tweaks.enabled = true
 controller = "ConsolePort"
 ui:emit("GAME_PAD_ACTIVE_CHANGED", true)
 assert(ns.OtherControllerAddon() == "ConsolePort" and not ns.AnyDialogShown())
@@ -228,7 +233,155 @@ local pulseTicker = ui.timers[#ui.timers]
 pulseTicker.callback(pulseTicker)
 pulseTicker.callback(pulseTicker)
 assert(pulseTicker.cancelled and vibration[#vibration] == "stop")
--- (howardapplebaum, 11-29) a reload asked for in a fight waits for its end: the game refuses it then
+-- Proc Glow's own glows rumble too, through the same throttle
+local count = #vibration
+ns.ProcRumble()
+assert(#vibration == count, "Proc Glow's call shares the one-second throttle")
+ui.time = 102
+ns.ProcRumble()
+assert(#vibration == count + 1 and vibration[#vibration][1] == "Low", "a Proc Glow glow rumbles")
+-- the game's big proc art (Clearcasting) rumbles too, through the same throttle
+ui.time = 104
+ui:emit("SPELL_ACTIVATION_OVERLAY_SHOW", 12536)
+assert(#vibration == count + 2 and vibration[#vibration][1] == "Low", "the game's proc art rumbles")
+ui:emit("SPELL_ACTIVATION_OVERLAY_GLOW_SHOW", 12536)
+assert(#vibration == count + 2, "one proc lighting both rumbles once")
+-- a controller addon loaded: it rumbles itself, and one addon's stop cuts the other's pulse short
+do
+    controller = "EasyController"
+    ui:emit("READY_CHECK", "party1")
+    assert(#vibration == count + 2, "no rumble while a controller addon is loaded")
+    controller = nil
+    local newTicker, delay = env.C_Timer.NewTicker, nil
+    env.C_Timer.NewTicker = function(d, callback) delay = d return newTicker(d, callback) end
+    ui:emit("READY_CHECK", "party1")
+    env.C_Timer.NewTicker = newTicker
+    assert(delay == 0.25, "a pulse is sent again every quarter second")
+    count = #vibration
+    -- Loss of Control and Whispers, each its own choice, off by default
+    local tweaks = ns.db.profile.tweaks
+    ui:emit("LOSS_OF_CONTROL_ADDED", "player", 1)
+    ui:emit("CHAT_MSG_WHISPER", "hi")
+    assert(#vibration == count, "both off by default")
+    tweaks.rumbleControl, tweaks.rumbleWhispers = true, true
+    ui:emit("LOSS_OF_CONTROL_ADDED", "player", 1)
+    assert(#vibration == count + 1 and vibration[#vibration][1] == "Low", "stunned: a strong rumble")
+    ui.time = 200
+    ui:emit("CHAT_MSG_WHISPER", "hi")
+    assert(#vibration == count + 2 and vibration[#vibration][1] == "High", "a whisper: a light one")
+    ui:emit("CHAT_MSG_BN_WHISPER", "hi again")
+    assert(#vibration == count + 2, "a second whisper right after doesn't rumble again")
+    ui.time = 203
+    ui:emit("CHAT_MSG_BN_WHISPER", "later")
+    assert(#vibration == count + 3, "a Battle.net whisper later does")
+    local pulse = ui.timers[#ui.timers]
+    while not pulse.cancelled do pulse.callback(pulse) end
+    assert(vibration[#vibration] == "stop", "the pulse ends")
+    tweaks.rumbleControl, tweaks.rumbleWhispers = nil, nil
+    count = #vibration
+    -- Rumble is a Quality of Life option: nothing with Quality of Life off
+    tweaks.enabled = false
+    ui.time = 300
+    ui:emit("READY_CHECK", "party1")
+    ns.ProcRumble()
+    assert(#vibration == count, "no rumble with Quality of Life off")
+    tweaks.enabled = true
+end
+-- ns.FadeBlizzard: a looping Alpha animation on FlareUI's own frame, aimed at Blizzard's window,
+-- whose own alpha is never written
+do
+    local W = getmetatable(env.UIParent).__index
+    if type(W) ~= "table" then W = getmetatable(env.UIParent) end
+    W.SetLooping = W.SetLooping or function(self, mode) self.looping = mode end
+    W.SetTarget = W.SetTarget or function(self, target) self.target = target end
+    W.Restart = W.Restart or function(self) self.restarts = (self.restarts or 0) + 1; self.playing = true end
+    local window = env.CreateFrame("Frame", "SomeBlizzardWindow")
+    window:SetAlpha(1)
+    ns.FadeBlizzard(window, 0.4)
+    local fade = ns.blizzardFades[window]
+    assert(fade.group:IsPlaying() and fade.group.looping == "REPEAT" and fade.anim.target == window)
+    assert(fade.anim:GetParent() ~= window and window:GetAlpha() == 1, "the window itself untouched")
+    ns.FadeBlizzard(window, 0.4)
+    assert(not fade.group.restarts, "the same alpha: nothing to redo")
+    ns.FadeBlizzard(window, 0.7)
+    assert(fade.group.restarts == 1 and fade.alpha == 0.7)
+    ns.FadeBlizzard(window, nil)
+    assert(not fade.group:IsPlaying(), "stopped: the window's own alpha shows")
+end
+-- Clearcasting sends no alert in Forever: a watched spell turning free rumbles, once per proc
+do
+    local costs, names = { Frostbolt = 30, Fireball = 65 }, { [116] = "Frostbolt", [133] = "Fireball" }
+    env.UnitClass = function() return "Mage", "MAGE" end
+    env.C_Spell = env.C_Spell or {}
+    env.C_Spell.GetSpellName = function(id) return names[id] end
+    env.C_Spell.GetSpellPowerCost = function(name)
+        return costs[name] and { { type = 0, cost = costs[name], requiredAuraID = 0 } } or nil
+    end
+    env.C_Spell.GetSpellInfo = function() return { castTime = 2500 } end
+    ns.ProcCost.Start()
+    local rumbles, procRumble = 0, ns.ProcRumble
+    ns.ProcRumble = function() rumbles = rumbles + 1 end
+    assert(ns.ProcCost.frame, "a class with a free-cost proc listens")
+    local function check(event, unit)
+        ns.ProcCost.frame:GetScript("OnEvent")(ns.ProcCost.frame, event, unit)
+        ui:flushTimers()
+    end
+    ui.time = 110
+    check("SPELL_UPDATE_USABLE")
+    assert(not ns.ProcCost.free, "full cost: no proc")
+    costs.Frostbolt = 0
+    check("UNIT_AURA", "target")
+    assert(rumbles == 0, "another unit's auras don't count")
+    check("UNIT_AURA", "player")
+    assert(ns.ProcCost.free and rumbles == 1, "free Frostbolt rumbles")
+    ui.time = 115
+    check("SPELL_UPDATE_USABLE")
+    assert(rumbles == 1, "a proc that stays up rumbles once")
+    costs.Frostbolt = 30
+    check("SPELL_UPDATE_USABLE")
+    assert(not ns.ProcCost.free, "spent")
+    names[116] = nil
+    costs.Fireball = 0
+    ui.time = 120
+    check("SPELL_UPDATE_USABLE")
+    assert(rumbles == 2, "any watched spell you know")
+    -- off: no checks at all
+    costs.Fireball = 65
+    check("SPELL_UPDATE_USABLE")
+    ns.db.profile.tweaks.rumbleProcs = false
+    costs.Fireball = 0
+    ui.time = 125
+    check("SPELL_UPDATE_USABLE")
+    assert(rumbles == 2 and not ns.ProcCost.free, "Rumble on Procs off")
+    ns.db.profile.tweaks.rumbleProcs = true
+    -- Inner Focus frees Smite too: not Searing Light
+    local pc = ns.ProcCost
+    pc.watch, pc.free, pc.base = pc.WATCH.PRIEST, false, {}
+    names, costs = { [15237] = "Holy Nova", [585] = "Smite", [2050] = "Lesser Heal" },
+        { ["Holy Nova"] = 185, Smite = 20, ["Lesser Heal"] = 30 }
+    pc.Check()
+    costs["Holy Nova"], costs.Smite = 0, 0
+    ui.time = 130
+    pc.Check()
+    assert(not pc.free and rumbles == 2, "everything free is Inner Focus")
+    costs.Smite = 20
+    pc.Check()
+    assert(pc.free and rumbles == 3, "Holy Nova alone free is Searing Light")
+    ns.ProcRumble = procRumble
+end
+-- Rumble on Procs off: the proc watcher has no events at all; on again: all of them come back
+do
+    local pc = ns.ProcCost
+    assert(pc.frame:IsEventRegistered("SPELL_UPDATE_USABLE") and pc.frame:IsEventRegistered("UNIT_AURA"), "on: listening")
+    ns.db.profile.tweaks.rumbleProcs = false
+    pc.Refresh()
+    for _, event in ipairs(pc.EVENTS) do assert(not pc.frame:IsEventRegistered(event), "off: no " .. event) end
+    ns.db.profile.tweaks.rumbleProcs = true
+    pc.Refresh()
+    for _, event in ipairs(pc.EVENTS) do assert(pc.frame:IsEventRegistered(event), "on again: " .. event) end
+end
+ui.time = nil
+-- a reload asked for in a fight waits for its end: the game refuses it then
 do
     local wasCombat = env.InCombatLockdown
     env.InCombatLockdown = function() return true end
@@ -242,5 +395,29 @@ do
     -- (the reload is tried at the fight's end; this test client refuses it and says so)
     assert(messages[#messages]:find("/reload", 1, true), "tried at the fight's end")
     env.InCombatLockdown = wasCombat
+end
+-- the login line in the Gamepad UI points to the game menu's FlareUI button (no keyboard for /fui)
+do
+    local padUi = dofile("tools/tests/fixtures/settings-ui.lua").new()
+    local padEnv, said = padUi.env, {}
+    padEnv.print = function(text) said[#said + 1] = text end
+    padEnv.GetLocale = function() return "enUS" end
+    padEnv.LibStub = function() return { IsInEditMode = function() return false end } end
+    padEnv.C_InputInterfaceStyle = { GetCurrentStyle = function() return 1 end }
+    padEnv.Enum = { InputDeviceInterfaceType = { Gamepad = 1 } }
+    padEnv.C_GamePad = env.C_GamePad
+    padEnv.canaccessvalue = function() return true end
+    padEnv.NUM_CHAT_WINDOWS = 1
+    local padNs = {
+        L = setmetatable({}, { __index = function(_, key) return key end }),
+        Settings = ns.Settings,
+        db = { profile = { tweaks = { enabled = true } }, global = { escMenuButton = true } },
+    }
+    padUi:load("Core.lua", padNs)
+    padUi:load("Dialog.lua", padNs)
+    padUi:load("GamepadMode.lua", padNs)
+    padUi:emit("PLAYER_ENTERING_WORLD", true)
+    padUi:flushTimers()
+    assert(said[#said]:find("Esc > FlareUI", 1, true) and not said[#said]:find("/fui", 1, true), "Gamepad UI login line")
 end
 print("PASS: dialogs, secure bindings, controller mode prompts and rumble")

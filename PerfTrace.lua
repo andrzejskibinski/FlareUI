@@ -334,7 +334,7 @@ do
     if SetCVar then hooksecurefunc("SetCVar", OnSet) end
     if C_CVar and C_CVar.SetCVar then hooksecurefunc(C_CVar, "SetCVar", OnSet) end
 
-    -- the chat windows' font sizes (sheet.ghost: the size went back to 12 at every login)
+    -- the chat windows' font sizes (for chat font sizes that reset at login)
     local function HookFonts()
         for i = 1, (NUM_CHAT_WINDOWS or 10) do
             local frame = _G["ChatFrame" .. i]
@@ -389,7 +389,7 @@ do
 end
 
 --------------------------------------------------
--- BAR LOG (/fui barlog), for "my action bars jump after I press Save in Edit Mode" (Darbii, 11-29)
+-- BAR LOG (/fui barlog), for "my action bars jump after I press Save in Edit Mode"
 -- Each time Edit Mode opens and closes, notes every Blizzard bar along the bottom and the frames bar 1 is
 -- laid out with (on Forever bar 1's default spot hangs from the micro menu's container): shown, in its
 -- default spot, scale, first anchor (and to what), screen spot; plus FlareUI's settings that touch them.

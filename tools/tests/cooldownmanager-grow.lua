@@ -117,6 +117,16 @@ at(a, "TOP", -44, "three shown, first")
 at(b, "TOP", 0, "three shown, second")
 at(c, "TOP", 44, "three shown, third")
 
+-- (12-16, audit C2) an icon already where FlareUI put it is not moved again
+do
+    local moves, realSet = 0, a.SetPoint
+    a.SetPoint = function(self, ...) moves = moves + 1 return realSet(self, ...) end
+    b:UpdateShownState()   -- (a show with nothing changed: Arrange runs again)
+    assert(moves == 0, "nothing moved: no new point")
+    a.SetPoint = realSet
+    at(a, "TOP", -44, "and still in place")
+end
+
 -- all shown from the left: Blizzard's own slots, at any Icon Size
 grow.buffs = "START"
 viewer:RefreshLayout()
@@ -160,11 +170,11 @@ line({ 5, 5, 4, 44, 44, true, false }, "TOP", 0, -44)
 line({ 1, 4, 4, 44, 44, true, true }, "TOP", 66, 0)
 -- columns: the next one to the right, centred in height
 line({ 5, 6, 4, 44, 50, false, false }, "LEFT", 50, -22)
--- (Manadroid 12-01) Rows Up: the first row on the bottom, the fifth alone above it; Columns Left: from the right
+-- Rows Up: the first row on the bottom, the fifth alone above it; Columns Left: from the right
 line({ 1, 5, 4, 44, 44, true, false, true }, "BOTTOM", -66, 0)
 line({ 5, 5, 4, 44, 44, true, false, true }, "BOTTOM", 0, 44)
 line({ 5, 6, 4, 44, 50, false, false, true }, "RIGHT", -50, -22)
--- (11-25) the Tracked Bars' Sort By and Max Bars
+-- the Tracked Bars' Sort By and Max Bars
 do
     local bars = { childYPadding = 2, isHorizontal = false, iconDirection = 1 }
     local x, y, z = Item(true), Item(true), Item(true)

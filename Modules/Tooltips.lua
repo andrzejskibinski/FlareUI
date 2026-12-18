@@ -52,6 +52,7 @@ local MUTE = 0.85                                   -- class / quality colour mu
 local SATELLITES = {
     "ItemRefTooltip", "ShoppingTooltip1", "ShoppingTooltip2", "EmbeddedItemTooltip",
     "ItemRefShoppingTooltip1", "ItemRefShoppingTooltip2", "FriendsTooltip",
+    "AuraButtonTooltip",   -- (the buff frame's own aura tooltip, Blizzard_AuraContainer: rudy 12-15)
 }
 
 -- visibility categories (items, spells, auras and plain UI tips always show)
@@ -84,6 +85,16 @@ local function SafeToTouch(tip)
     return not AnySecretWidgetCount(tip:GetChildren())
 end
 
+-- Colours only (the border and background tints): no layout is touched, so the width isn't read. Reading it
+-- while an item tooltip is still being built lays it out early, against a half-built embedded item, and a recipe
+-- tooltip whose name only just fits then switches between two widths on every refresh. Every handler but the
+-- unit restyle and the health bar's padding uses this, OnShow included.
+local function SafeToColor(tip)
+    if type(tip) ~= "table" or not tip.GetObjectType then return false end
+    if tip:IsForbidden() then return false end
+    return not AnySecretWidgetCount(tip:GetChildren())
+end
+
 -- The value, or nil when it is secret
 local function Readable(value)
     if canaccessvalue(value) then return value end
@@ -113,7 +124,7 @@ end
 -- 5. COLOURS
 --------------------------------------------------
 local function GetReactionColor(unit)
-    local reaction = Readable(UnitReaction("player", unit))
+    local reaction = Readable(UnitReaction(unit, "player"))
     if not reaction then return nil end
     return REACTION_COLORS[reaction]
 end
@@ -124,8 +135,17 @@ local function GetClassColor(unit)
     if not Readable(classFile) then return nil end
     local color = C_ClassColor.GetClassColor(classFile)
     if not color then return nil end
-    return { color.r, color.g, color.b }
+    -- one table per class, kept while the colour stays the same (a unit tooltip asks 2-3 times per build).
+    -- Callers only read it.
+    local cached = TIP.classColors[classFile]
+    if not (cached and cached[1] == color.r and cached[2] == color.g and cached[3] == color.b) then
+        cached = { color.r, color.g, color.b }
+        TIP.classColors[classFile] = cached
+    end
+    return cached
 end
+TIP.classColors = {}
+TIP.WHITE = { 1, 1, 1 }
 
 -- classColor / reactionColor: a settings preview's made-up unit (the real tooltip passes the unit only)
 local function GetUnitBorderColor(unit, classColor, reactionColor)
@@ -147,7 +167,7 @@ end
 local applyingBackdrop = false
 
 local function ApplyColors(tip, borderColor)
-    if applyingBackdrop or not SafeToTouch(tip) or not tip.NineSlice then return end
+    if applyingBackdrop or not SafeToColor(tip) or not tip.NineSlice then return end
     applyingBackdrop = true
 
     local bg = BACKGROUND
@@ -209,15 +229,51 @@ end
 -- border takes the tooltip's border colour. Inside: the tooltip grows at the bottom to hold it.
 local INSIDE_PAD = 14          -- the room Inside adds under the lines
 local INSIDE_X, INSIDE_Y = 10, 10
+-- Health Numbers: "385 / 385" on the bar, which grows to hold the text
+local BAR_HEIGHT, NUMBERS_HEIGHT = 8, 12
 function TIP.HealthBarMode(db)
     db = db or GetDb()
     if not db or db.hideHealthBar then return "off" end
     return db.healthBarPlace == "inside" and "inside" or "below"
 end
+function TIP.HealthNumbers(db)
+    db = db or GetDb()
+    return db and not db.hideHealthBar and db.healthBarNumbers == true or false
+end
+-- the room an Inside bar needs under the lines
+function TIP.InsidePad(numbers)
+    return INSIDE_PAD + (numbers and NUMBERS_HEIGHT - BAR_HEIGHT or 0)
+end
+-- the bar's number text, made once per bar, over its border
+function TIP.HealthText(bar)
+    if bar.fuiText then return bar.fuiText end
+    local holder = CreateFrame("Frame", nil, bar)
+    holder:SetAllPoints()
+    holder:SetFrameLevel(bar:GetFrameLevel() + 2)
+    local text = holder:CreateFontString(nil, "OVERLAY", "TextStatusBarText")
+    text:SetPoint("CENTER", 0, 0)
+    bar.fuiText = text
+    return text
+end
+-- The numbers of the unit behind a GUID. Health can be secret: handed to the text unread
+-- (SetFormattedText takes secrets). No readable unit token: no text.
+function TIP.SetHealthText(text, guid)
+    local unit = guid and UnitTokenFromGUID and UnitTokenFromGUID(guid)
+    if not (canaccessvalue(unit) and unit) then
+        if text:IsShown() then
+            text:SetText("")
+            text:Hide()
+        end
+        return
+    end
+    local cur, max = UnitHealth(unit), UnitHealthMax(unit)
+    if not pcall(text.SetFormattedText, text, "%s / %s", cur, max) then text:SetText("") end
+    text:Show()
+end
 -- where a bar of FlareUI's sits on its tooltip
-function TIP.PlaceHealthBar(bar, tip, mode)
+function TIP.PlaceHealthBar(bar, tip, mode, numbers)
     bar:ClearAllPoints()
-    bar:SetHeight(8)
+    bar:SetHeight(numbers and NUMBERS_HEIGHT or BAR_HEIGHT)
     if mode == "inside" then
         bar:SetPoint("BOTTOMLEFT", tip, "BOTTOMLEFT", INSIDE_X, INSIDE_Y)
         bar:SetPoint("BOTTOMRIGHT", tip, "BOTTOMRIGHT", -INSIDE_X, INSIDE_Y)
@@ -241,7 +297,8 @@ end
 -- backdrop styles, embedded items) and the bar's GUID can arrive after the unit post-call.
 -- Returns whether the room is there; false = the bar must not sit inside (it would cover the last line).
 local paddedTip
-local function SetInsidePadding(tip, on)
+local function SetInsidePadding(tip, on, pad)
+    pad = pad or INSIDE_PAD
     -- (never on a tooltip FlareUI leaves alone: SetPadding there would poison Blizzard's layout, section 4)
     if on and not SafeToTouch(tip) then on = false end
     if on then
@@ -249,8 +306,8 @@ local function SetInsidePadding(tip, on)
         if not (ok and canaccessvalue(bottom) and canaccessvalue(right) and canaccessvalue(left) and canaccessvalue(top)) then
             return false
         end
-        if (bottom or 0) < INSIDE_PAD then
-            if not pcall(tip.SetPadding, tip, right or 0, INSIDE_PAD, left or 0, top or 0) then return false end
+        if (bottom or 0) < pad then
+            if not pcall(tip.SetPadding, tip, right or 0, pad, left or 0, top or 0) then return false end
         end
         paddedTip = tip
         return true
@@ -275,32 +332,47 @@ local function SetupHealthOverlay()
     TIP.healthOverlay = bar
     -- the Inside room goes with the tooltip (a plain text tooltip after it has none)
     tip:HookScript("OnHide", function() SetInsidePadding(tip, false) end)
-    local watcher, wait, lastMode, lastColor = CreateFrame("Frame", nil, tip), 0, nil, nil
+    local watcher, wait, lastMode, lastColor, lastNumbers = CreateFrame("Frame", nil, tip), 0, nil, nil, nil
+    local text = TIP.HealthText(bar)
     watcher:SetScript("OnUpdate", function(_, elapsed)
         wait = wait + elapsed
         if wait < 0.05 then return end
         wait = 0
         local mode = TIP.HealthBarMode()
-        local guid = mode ~= "off" and blizz:GetAttribute("guid") or nil
+        local guid = mode ~= "off" and blizz:GetAttribute("guid")
+        -- (a unit whose identity the game hides gives a secret GUID: no truth test on it, and no API call
+        -- from addon code takes it, so no bar)
+        if not canaccessvalue(guid) then guid = nil end
         if not guid then
-            if bar:IsShown() then bar:Hide() end
+            -- from a unit straight onto an object, the tooltip never hides: the Inside room
+            -- goes with the bar, or an empty strip stays under the lines
+            if bar:IsShown() then
+                bar:Hide()
+                SetInsidePadding(tip, false)
+                lastMode = nil
+            end
             return
         end
         -- Inside only with the room under the lines (made here too: the GUID may come after the
         -- post-call); without it, Below for this tooltip, so it never covers a line
-        if mode == "inside" and not SetInsidePadding(tip, true) then mode = "below" end
-        if mode ~= lastMode then lastMode = mode; TIP.PlaceHealthBar(bar, tip, mode) end
-        -- (the health can be secret in restricted content: never compared then, only handed to the bar.
-        -- A truth test is allowed on a secret, a comparison is not)
+        local numbers = TIP.HealthNumbers()
+        if mode == "inside" and not SetInsidePadding(tip, true, TIP.InsidePad(numbers)) then mode = "below" end
+        if mode ~= lastMode or numbers ~= lastNumbers then
+            lastMode, lastNumbers = mode, numbers
+            TIP.PlaceHealthBar(bar, tip, mode, numbers)
+        end
+        TIP.SetHealthText(text, numbers and guid)
+        -- (the health can be secret in restricted content: never compared or tested then, only handed to
+        -- the bar; a value that can't be read is never nil)
         local value = UnitPercentHealthFromGUID and UnitPercentHealthFromGUID(guid)
         if canaccessvalue(value) then
             if value ~= nil then
                 pcall(bar.SetValue, bar, value)
                 bar:SetStatusBarColor(HealthColor(value))
             end
-        elseif value then
+        else
             pcall(bar.SetValue, bar, value)
-            -- (a hidden value can't pick a shade: green, as before 7.1.10. Without a colour the bar was white)
+            -- (a hidden value can't pick a shade: green. Without a colour the bar would be white)
             bar:SetStatusBarColor(HealthColor(value))
         end
         local c = borderColorOf[tip]
@@ -319,7 +391,8 @@ local function HideHealthBar(isUnit)
     local bar, tip = _G.GameTooltipStatusBar, _G.GameTooltip
     if not (db and bar and tip) then return end
     bar:Hide()
-    SetInsidePadding(tip, isUnit and TIP.HealthBarMode(db) == "inside" and (bar:GetAttribute("guid") and true) or false)
+    local guid = bar:GetAttribute("guid")   -- (secret for a hidden unit: no bar, so no room)
+    SetInsidePadding(tip, isUnit and TIP.HealthBarMode(db) == "inside" and canaccessvalue(guid) and (guid and true) or false)
 end
 
 --------------------------------------------------
@@ -410,7 +483,7 @@ end
 -- players); Blizzard's bracketed tags give way to the one ClassTag
 local function ColorLevelLine(tip, unit)
     local className = PlayerClassName(unit)
-    local color = className and { 1, 1, 1 } or GetReactionColor(unit)
+    local color = className and TIP.WHITE or GetReactionColor(unit)
     if not color then return end
     local levelWord = _G.LEVEL
     if not levelWord then return end
@@ -456,11 +529,26 @@ local function RemoveClassLine(tip, unit)
     end
 end
 
+-- The guild line as "<Guild>" in your guild chat colour, the rank after it in grey (Malkkav 12-16; the
+-- client writes the bare name in white). text: the line as the client wrote it (the name, maybe with -Realm).
+TIP.GUILD_GREEN = { 0.25, 1, 0.25 }   -- (Blizzard's guild chat colour, while ChatTypeInfo isn't there)
+function TIP.GuildText(text, rank)
+    local c = _G.ChatTypeInfo and _G.ChatTypeInfo.GUILD
+    local r, g, b = c and c.r or TIP.GUILD_GREEN[1], c and c.g or TIP.GUILD_GREEN[2], c and c.b or TIP.GUILD_GREEN[3]
+    if text:sub(1, 1) ~= "<" then text = "<" .. text .. ">" end
+    local out = ColorToHex(r, g, b) .. text .. "|r"
+    if rank and rank ~= "" then
+        local grey = _G.GRAY_FONT_COLOR
+        out = out .. " " .. ColorToHex(grey and grey.r or 0.5, grey and grey.g or 0.5, grey and grey.b or 0.5) .. "(" .. rank .. ")|r"
+    end
+    return out
+end
+
 -- Show Guild Name off: no guild line. Show Guild Ranks: the rank after the name. The line has no type of
 -- its own, so it is found by the guild's name, in whatever form the client writes it.
 local function ApplyGuildLine(tip, unit)
     local db = GetDb()
-    if not db or (db.showGuild ~= false and not db.showGuildRank) then return end
+    if not db then return end
     if not Readable(UnitIsPlayer(unit)) then return end
     local guild, rank = GetGuildInfo(unit)
     if not (canaccessvalue(guild) and type(guild) == "string" and guild ~= "") then return end
@@ -470,8 +558,11 @@ local function ApplyGuildLine(tip, unit)
         if canaccessvalue(text) and type(text) == "string" and text:find(guild, 1, true) then
             if db.showGuild == false then
                 line:SetText(nil)
-            elseif canaccessvalue(rank) and type(rank) == "string" and rank ~= "" then
-                line:SetText(text .. " (" .. rank .. ")")
+            elseif text:find("|c", 1, true) then
+                -- (already ours: the tooltip asked again)
+            else
+                local showRank = db.showGuildRank and canaccessvalue(rank) and type(rank) == "string" and rank ~= ""
+                line:SetText(TIP.GuildText(text, showRank and rank or nil))
             end
             return
         end
@@ -586,7 +677,7 @@ TIP.CLICK_CAST = CLICK_CAST
 local ITEM_LEVEL_LINE = Enum.TooltipDataLineType and Enum.TooltipDataLineType.ItemLevel
 local function AddItemLevelLine(tip, data)
     local db = GetDb()
-    if not (db and db.itemLevel) then return end
+    if not (db and db.itemLevel and TIP.DetailsShown(db)) then return end
     local lines = data and data.lines
     if ITEM_LEVEL_LINE and type(lines) == "table" then
         for _, line in ipairs(lines) do
@@ -601,17 +692,23 @@ local function AddItemLevelLine(tip, data)
     if not (ok and canaccessvalue(level) and type(level) == "number" and level > 1) then return end
     local c = NORMAL_FONT_COLOR
     tip:AddLine((_G.ITEM_LEVEL or L["Item Level %d"]):format(level), c.r, c.g, c.b)
-    -- (no Show here: Blizzard shows the tooltip after every post-call ran, TooltipDataHandler. A Show of our own laid
-    -- it out once more before other addons' lines came in: 12-01 audit TT-1, a lead for recipe tooltips flickering)
+    -- (no Show here: Blizzard shows the tooltip after every post-call ran, TooltipDataHandler. A Show of our own
+    -- would lay it out once more before other addons' lines came in, which can make recipe tooltips flicker)
 end
 
 -- "Item ID 12345" / "Spell ID 678" in grey; a secret id is left out
+-- Hold Shift for Details (tooltips.compareShift): IDs and the item level wait for
+-- Shift, as the comparison with your worn gear does. Off: they always show.
+function TIP.DetailsShown(db)
+    return not (db and db.compareShift) or IsShiftKeyDown() and true or false
+end
+
 local function AddIdLine(tip, key, label, data)
     local db = GetDb()
     local id = data and data.id
-    if not (db and db[key] and canaccessvalue(id) and type(id) == "number") then return end
+    if not (db and db[key] and TIP.DetailsShown(db) and canaccessvalue(id) and type(id) == "number") then return end
     tip:AddDoubleLine(" ", label .. " " .. id, nil, nil, nil, 0.5, 0.5, 0.5)
-    -- (no Show: Blizzard lays the tooltip out after the post-calls, TT-1 above)
+    -- (no Show: Blizzard lays the tooltip out after the post-calls, see AddItemLevelLine)
 end
 
 --------------------------------------------------
@@ -718,14 +815,33 @@ local function OnTooltipSetAny(tip)
     local db = GetDb()
     local mode = db and db.visibility and db.visibility[CAT_ACTION] or "always"
     if mode == "always" then return end
-    if SafeToTouch(tip) and OwnerIsActionButton(tip) then HideIfNeeded(tip, CAT_ACTION) end
+    if SafeToColor(tip) and OwnerIsActionButton(tip) then HideIfNeeded(tip, CAT_ACTION) end
 end
 
 -- quality -> muted border colour, one table per quality (item tooltips refresh several times a second)
 local qualityBorder = {}
 
+-- The tooltips players read: the main one and its satellites. Other addons' own tooltips (most are
+-- hidden scanners that read an item's lines, as #308's) get no colours and no added lines: one table read.
+-- Keyed by frame, filled as the globals exist.
+TIP.shown, TIP.notShown = {}, setmetatable({}, { __mode = "k" })
+function TIP.IsShownTip(tip)
+    local shown = TIP.shown
+    if shown[tip] then return true end
+    if TIP.notShown[tip] then return false end
+    if tip == GameTooltip then shown[tip] = true return true end
+    for _, name in ipairs(SATELLITES) do
+        local frame = _G[name]
+        if frame then shown[frame] = true end
+    end
+    if shown[tip] then return true end
+    TIP.notShown[tip] = true
+    return false
+end
+
 local function OnTooltipSetItem(tip, data)
-    if not SafeToTouch(tip) then return end
+    if not TIP.IsShownTip(tip) then return end
+    if not SafeToColor(tip) then return end   -- (colours and added lines only: no width read, see SafeToColor)
 
     local db = GetDb()
     local color
@@ -751,21 +867,23 @@ local function OnTooltipSetItem(tip, data)
 end
 
 local function OnTooltipSetSpell(tip, data)
-    if not SafeToTouch(tip) then return end
+    if not TIP.IsShownTip(tip) then return end
+    if not SafeToColor(tip) then return end
     ApplyColors(tip, nil)
     AddIdLine(tip, "showSpellID", L["Spell ID"], data)
 end
 
 local function OnTooltipSetAura(tip, data)
+    if not TIP.IsShownTip(tip) then return end
     if tip == GameTooltip and not tip:IsForbidden() and HideIfNeeded(tip, CAT_AURA) then return end
-    if not SafeToTouch(tip) then return end
+    if not SafeToColor(tip) then return end
     ApplyColors(tip, nil)
     AddIdLine(tip, "showSpellID", L["Spell ID"], data)
 end
 
 -- Anything not a unit / item / spell / aura: world objects and plain UI frames
 local function OnTooltipShow(tip)
-    if tip ~= GameTooltip or not SafeToTouch(tip) then return end
+    if tip ~= GameTooltip or not SafeToColor(tip) then return end
     -- a secret name still means a unit, handled in its own post-call
     local unitName = tip:GetUnit()
     if issecretvalue(unitName) or unitName then return end
@@ -775,6 +893,360 @@ local function OnTooltipShow(tip)
     -- Blizzard shows a tooltip after its post-calls: an item keeps the quality border just set
     if not tip:IsTooltipType(Enum.TooltipDataType.Item) then ApplyColors(tip, nil) end
     HideHealthBar(false)
+end
+
+--------------------------------------------------
+-- 9b. GATHERING NODES
+--------------------------------------------------
+-- A herb or ore node's tooltip gets the skill it asks after the game's own profession line
+-- ("Requires Herbalism: 125"), and "Your skill: 18" when you have that profession. Always on with the
+-- module. The node is found by the game object entry in its GUID, the same in every client language.
+-- [skill line] = { [required skill] = { game object entries } } (classic node data; each comment
+-- names the nodes)
+TIP.GATHER_NODES = {
+    [182] = {   -- Herbalism
+        [1] = { 1617, 1618, 3724, 3725 },   -- Silverleaf, Peacebloom
+        [15] = { 1619, 3726 },   -- Earthroot
+        [50] = { 1620, 3727 },   -- Mageroyal
+        [70] = { 1621, 3729 },   -- Briarthorn
+        [85] = { 2045 },   -- Stranglekelp
+        [100] = { 1622, 3730 },   -- Bruiseweed
+        [115] = { 1623 },   -- Wild Steelbloom
+        [120] = { 1628 },   -- Grave Moss
+        [125] = { 1624 },   -- Kingsblood
+        [150] = { 2041 },   -- Liferoot
+        [160] = { 2042 },   -- Fadeleaf
+        [170] = { 2046 },   -- Goldthorn
+        [185] = { 2043 },   -- Khadgar's Whisker
+        [195] = { 2044 },   -- Wintersbite
+        [205] = { 2866 },   -- Firebloom
+        [210] = { 142140, 180165 },   -- Purple Lotus
+        [220] = { 142141, 176642 },   -- Arthas' Tears
+        [230] = { 142142, 176636, 180164 },   -- Sungrass
+        [235] = { 142143, 183046 },   -- Blindweed
+        [245] = { 142144 },   -- Ghost Mushroom
+        [250] = { 142145, 176637 },   -- Gromsblood
+        [260] = { 176583, 176638, 180167 },   -- Golden Sansam
+        [270] = { 176584, 176639, 180168 },   -- Dreamfoil
+        [280] = { 176586, 176640, 180166 },   -- Mountain Silversage
+        [285] = { 176587, 176641 },   -- Plaguebloom
+        [290] = { 176588 },   -- Icecap
+        [300] = { 176589 },   -- Black Lotus
+    },
+    [186] = {   -- Mining
+        [1] = { 1731, 2055, 3763, 103713, 181248 },   -- Copper Vein
+        [65] = { 1610, 1667, 1732, 2054, 3764, 103711, 181249 },   -- Incendicite Mineral Vein, Tin Vein
+        [75] = { 1733, 2653, 73940, 105569 },   -- Silver Vein, Lesser Bloodstone Deposit, Ooze Covered Silver Vein
+        [125] = { 1735, 73939 },   -- Iron Deposit
+        [150] = { 19903 },   -- Indurium Mineral Vein
+        [155] = { 1734, 73941, 150080, 181109 },   -- Gold Vein, Ooze Covered Gold Vein
+        [175] = { 2040, 123310, 150079, 176645 },   -- Mithril Deposit, Ooze Covered Mithril Deposit
+        [230] = { 2047, 123309, 150081, 165658, 181108 },   -- Truesilver Deposit, Ooze Covered Truesilver Deposit, Dark Iron Deposit
+        [245] = { 324, 123848, 150082, 176643 },   -- Small Thorium Vein, Ooze Covered Thorium Vein
+        [275] = { 175404, 177388, 180215 },   -- Rich Thorium Vein, Ooze Covered Rich Thorium Vein, Hakkari Thorium Vein
+        [305] = { 181068, 181069 },   -- Small Obsidian Chunk, Large Obsidian Chunk
+    },
+}
+-- English names, for a node whose entry is not in the list above (a node new to Forever) on an English
+-- client: [name] = { skill line, required skill }
+TIP.GATHER_NAMES = {
+    ["Peacebloom"] = { 182, 1 }, ["Silverleaf"] = { 182, 1 }, ["Wilted Peacebloom"] = { 182, 1 },
+    ["Stunted Silverleaf"] = { 182, 1 }, ["Earthroot"] = { 182, 15 }, ["Mageroyal"] = { 182, 50 },
+    ["Briarthorn"] = { 182, 70 }, ["Stranglekelp"] = { 182, 85 }, ["Bruiseweed"] = { 182, 100 },
+    ["Wild Steelbloom"] = { 182, 115 }, ["Grave Moss"] = { 182, 120 }, ["Kingsblood"] = { 182, 125 },
+    ["Liferoot"] = { 182, 150 }, ["Fadeleaf"] = { 182, 160 }, ["Goldthorn"] = { 182, 170 },
+    ["Khadgar's Whisker"] = { 182, 185 }, ["Wintersbite"] = { 182, 195 }, ["Firebloom"] = { 182, 205 },
+    ["Purple Lotus"] = { 182, 210 }, ["Arthas' Tears"] = { 182, 220 }, ["Sungrass"] = { 182, 230 },
+    ["Blindweed"] = { 182, 235 }, ["Ghost Mushroom"] = { 182, 245 }, ["Gromsblood"] = { 182, 250 },
+    ["Golden Sansam"] = { 182, 260 }, ["Dreamfoil"] = { 182, 270 }, ["Mountain Silversage"] = { 182, 280 },
+    ["Plaguebloom"] = { 182, 285 }, ["Icecap"] = { 182, 290 }, ["Black Lotus"] = { 182, 300 },
+    ["Copper Vein"] = { 186, 1 }, ["Poor Copper Vein"] = { 186, 1 }, ["Tin Vein"] = { 186, 65 },
+    ["Incendicite Mineral Vein"] = { 186, 65 }, ["Silver Vein"] = { 186, 75 },
+    ["Lesser Bloodstone Deposit"] = { 186, 75 }, ["Ooze Covered Silver Vein"] = { 186, 75 },
+    ["Iron Deposit"] = { 186, 125 }, ["Indurium Mineral Vein"] = { 186, 150 }, ["Gold Vein"] = { 186, 155 },
+    ["Ooze Covered Gold Vein"] = { 186, 155 }, ["Mithril Deposit"] = { 186, 175 },
+    ["Ooze Covered Mithril Deposit"] = { 186, 175 }, ["Truesilver Deposit"] = { 186, 230 },
+    ["Ooze Covered Truesilver Deposit"] = { 186, 230 }, ["Dark Iron Deposit"] = { 186, 230 },
+    ["Small Thorium Vein"] = { 186, 245 }, ["Ooze Covered Thorium Vein"] = { 186, 245 },
+    ["Rich Thorium Vein"] = { 186, 275 }, ["Ooze Covered Rich Thorium Vein"] = { 186, 275 },
+    ["Hakkari Thorium Vein"] = { 186, 275 }, ["Small Obsidian Chunk"] = { 186, 305 },
+    ["Large Obsidian Chunk"] = { 186, 305 },
+}
+-- Vein names in every client language: [required skill] = { names }. The world object tooltip carries no
+-- entry on Forever, so a vein is known by its name (ruRU 12-15). The game's own names, read from Wowhead's
+-- classic, TBC, Wrath and retail data for each vein entry above (12-16): both spellings where the versions
+-- differ. Two Chinese Ooze Covered names follow their siblings, unconfirmed. A vein the game never
+-- translated shows its English name, which GATHER_NAMES finds on every client.
+TIP.GATHER_VEINS = {
+    [1] = {
+        "Copper Vein", "Filon de cuivre", "Filón de cobre", "Kupferader", "Kupfervorkommen", "Veio de Cobre",
+        "Vena di Rame", "Медная жила", "銅礦", "銅礦脈", "铜矿", "铜矿脉", "구리 광맥",
+    },
+    [65] = {
+        "Filon d'incendicite", "Filon d'étain", "Filón de estaño", "Filón de incendicita",
+        "Incendicite Mineral Vein", "Pyrophor-Mineralvorkommen", "Pyrophormineralvorkommen", "Tin Vein",
+        "Veio de Estanho", "Veio de Incendicita", "Vena di Stagno", "Zinnader", "Zinnvorkommen",
+        "Ароматитовая жила", "Оловянная Жила", "Оловянная жила", "火岩矿脉", "火岩礦脈", "錫礦", "錫礦脈", "锡矿", "锡矿脉",
+        "발연 광맥", "주석 광맥",
+    },
+    [75] = {
+        "Brühschlammbedecktes Silbervorkommen", "Depósito de Pedra-sangrenta Menor",
+        "Depósito de Petrosangre inferior", "Depósito de sangrita inferior", "Filon d'argent",
+        "Filon d'argent couvert de limon", "Filón de plata", "Filón de plata cubierto de moco",
+        "Geringe Blutsteinablagerung", "Geringes Blutsteinvorkommen", "Gisement de pierre de sang inférieure",
+        "Lesser Bloodstone Deposit", "Ooze Covered Silver Vein", "Schlammbedecktes Silbervorkommen",
+        "Silberader", "Silbervorkommen", "Silver Vein", "Veio de Prata", "Veio de Prata Coberto de Gosma",
+        "Vena d'Argento", "Малое месторождение кровавого камня", "Покрытая слизью серебряная жила",
+        "Серебряная жила", "次級血石礦脈", "次级血石矿脉", "软泥覆盖的银矿脉", "銀礦", "銀礦脈", "银矿", "은 광맥", "저급 혈석 광맥",
+        "진흙으로 덮인 은 광맥",
+    },
+    [125] = {
+        "Deposito di Ferro", "Depósito de Ferro", "Depósito de hierro", "Eisenvorkommen", "Gisement de fer",
+        "Iron Deposit", "Ooze Covered Iron Deposit", "Залежи железа", "鐵礦床", "鐵礦石", "铁矿石", "철 광맥",
+    },
+    [150] = {
+        "Filon d'indurium", "Filón de indurio", "Indurium Mineral Vein", "Indurium-Mineralvorkommen",
+        "Induriummineralvorkommen", "Veio de Indúrio", "Индарилиевая жила", "精鐵礦脈", "精铁矿脉", "인듀리움 광맥",
+    },
+    [155] = {
+        "Brühschlammbedecktes Goldvorkommen", "Filon d'or", "Filon d'or couvert de limon", "Filón de oro",
+        "Filón de oro cubierto de moco", "Gold Vein", "Goldader", "Goldvorkommen", "Ooze Covered Gold Vein",
+        "Schlammbedecktes Goldvorkommen", "Veio de Ouro", "Veio de Ouro Coberto de Gosma", "Vena d'Oro",
+        "Золотая жила", "Покрытая слизью золотая жила", "软泥覆盖的金矿脉", "金矿", "金矿石", "金礦石", "金礦脈", "금 광맥",
+        "진흙으로 덮인 금 광맥",
+    },
+    [175] = {
+        "Brühschlammbedeckte Mithrilablagerung", "Deposito di Mithril", "Depósito de Mithril",
+        "Depósito de Mithril Coberto de Gosma", "Depósito de mitril", "Depósito de mitril cubierto de moco",
+        "Gisement de mithril", "Gisement de mithril couvert de vase", "Mithril Deposit", "Mithrilablagerung",
+        "Mithrilvorkommen", "Ooze Covered Mithril Deposit", "Schlammbedeckte Mithrilablagerung",
+        "Мифриловые залежи", "Покрытые слизью мифриловые залежи", "秘銀礦床", "秘銀礦脈", "秘银矿脉", "軟泥覆蓋的祕銀礦脈",
+        "軟泥覆蓋的秘銀礦脈", "软泥覆盖的秘银矿脉", "미스릴 광맥", "진흙으로 덮인 미스릴 광맥",
+    },
+    [230] = {
+        "Brühschlammbedeckte Echtsilberablagerung", "Dark Iron Deposit", "Deposito di Ferroscuro",
+        "Deposito di Verargento", "Deposito di Verargento Coperto di Melma", "Depósito de Ferro Negro",
+        "Depósito de Veraprata", "Depósito de Veraprata Coberto de Gosma", "Depósito de hierro negro",
+        "Depósito de los Hierro Negro", "Depósito de veraplata", "Depósito de veraplata cubierta de moco",
+        "Dunkeleisenablagerung", "Dunkeleisenvorkommen", "Echtsilberablagerung", "Echtsilbervorkommen",
+        "Gisement de sombrefer", "Gisement de vrai-argent", "Gisement de vrai-argent couvert de vase",
+        "Ooze Covered Truesilver Deposit", "Schlammbedeckte Echtsilberablagerung",
+        "Schlammbedecktes Echtsilbervorkommen", "Truesilver Deposit", "Залежи истинного серебра",
+        "Залежи черного железа", "Покрытые слизью залежи истинного серебра", "真銀礦床", "真銀礦石", "真银矿石", "真银矿脉",
+        "軟泥覆蓋的真銀礦脈", "软泥覆盖的真银矿脉", "黑鐵礦床", "黑鐵礦脈", "黑铁矿脉", "검은무쇠 광맥", "진은 광맥", "진흙으로 덮인 진은 광맥",
+    },
+    [245] = {
+        "Brühschlammbedecktes Thoriumvorkommen", "Filon de thorium couvert de limon",
+        "Filón de torio cubierto de moco", "Filón pequeño de torio", "Kleine Thoriumader",
+        "Kleines Thoriumvorkommen", "Ooze Covered Thorium Vein", "Petit filon de thorium",
+        "Schlammbedeckte Thoriumader", "Schlammbedecktes Thoriumvorkommen", "Small Thorium Vein",
+        "Veio de Tório Coberto de Gosma", "Veio de Tório Escasso", "Vena Piccola di Torio",
+        "Vena di Torio Coperta di Melma", "Малая ториевая жила", "Покрытая слизью ториевая жила", "瑟銀礦脈",
+        "瑟银矿脉", "軟泥覆蓋的瑟銀礦脈", "软泥覆盖的瑟银矿脉", "작은 토륨 광맥", "진흙으로 덮인 토륨 광맥",
+    },
+    [275] = {
+        "Brühschlammbedecktes reiches Thoriumvorkommen", "Filon de thorium Hakkari", "Filon de thorium hakkari",
+        "Filon de torio de Hakkari", "Filón de torio de Hakkari", "Filón de torio enriquecido",
+        "Filón de torio enriquecido cubierto de moco", "Hakkari Thorium Vein", "Hakkari Thoriumvorkommen",
+        "Ooze Covered Rich Thorium Vein", "Reiche Thoriumader", "Reiches Thoriumvorkommen", "Rich Thorium Vein",
+        "Riche filon de thorium", "Riche filon de thorium couvert de limon",
+        "Schlammbedecktes reiches Thoriumvorkommen", "Thoriumvorkommen der Hakkari", "Veio de Tório Abundante",
+        "Veio de Tório Abundante e Coberto de Gosma", "Veio de Tório Hakkari", "Vena Ricca di Torio",
+        "Богатая ториевая жила", "Покрытая слизью богатая ториевая жила", "Ториевая жила Хаккари",
+        "Ториевая жила племени Хаккари", "哈卡莱瑟银矿脉", "哈卡萊瑟銀礦脈", "富瑟銀礦", "富瑟銀礦脈", "富瑟银矿", "軟泥覆蓋的富瑟銀礦脈",
+        "软泥覆盖的富瑟银矿脉", "진흙으로 덮인 풍부한 토륨 광맥", "풍부한 토륨 광맥", "학카리 토륨 광맥",
+    },
+    [305] = {
+        "Frammento Grande d'Ossidiana", "Frammento Piccolo d'Ossidiana", "Grand morceau d'obsidienne",
+        "Grande Estilhaço de Obsidiana", "Großer Obsidianbrocken", "Kleiner Obsidianbrocken",
+        "Large Obsidian Chunk", "Pequeno Estilhaço de Obsidiana", "Petit morceau d'obsidienne",
+        "Small Obsidian Chunk", "Trozo de Obsidiano grande", "Trozo de obsidiana grande",
+        "Trozo de obsidiana pequeño", "Trozo pequeño de obsidiano", "Большая обсидиановая глыба",
+        "Маленький кусочек обсидиана", "大型黑曜石碎块", "大黑曜石塊", "小型黑曜石碎块", "小黑曜石塊", "작은 흑요석 덩어리", "커다란 흑요석 덩어리",
+    },
+}
+
+-- A herb node bears its herb's name, so the herb item names it in every language (the world object
+-- tooltip carries no entry on Forever: ruRU 12-15). [herb item] = the node's English name above
+TIP.GATHER_HERBS = {
+    [2447] = "Peacebloom", [765] = "Silverleaf", [2449] = "Earthroot", [785] = "Mageroyal", [2450] = "Briarthorn",
+    [3820] = "Stranglekelp", [2453] = "Bruiseweed", [3355] = "Wild Steelbloom", [3369] = "Grave Moss",
+    [3356] = "Kingsblood", [3357] = "Liferoot", [3818] = "Fadeleaf", [3821] = "Goldthorn",
+    [3358] = "Khadgar's Whisker", [3819] = "Wintersbite", [4625] = "Firebloom", [8831] = "Purple Lotus",
+    [8836] = "Arthas' Tears", [8838] = "Sungrass", [8839] = "Blindweed", [8845] = "Ghost Mushroom",
+    [8846] = "Gromsblood", [13464] = "Golden Sansam", [13463] = "Dreamfoil", [13465] = "Mountain Silversage",
+    [13466] = "Plaguebloom", [13467] = "Icecap", [13468] = "Black Lotus",
+}
+
+-- a name as the lookup keys it: the client writes some apostrophes typographic, and case can differ
+function TIP.GatherKey(name)
+    return (name:gsub("\226\128\153", "'"):lower())
+end
+
+-- The node a herb's name in the client's language names, or nil. Herbs whose item isn't loaded yet are
+-- asked for, and read on a later hover
+function TIP.HerbByName(name)
+    local map = TIP.herbNames
+    if not map then map = {} TIP.herbNames = map end
+    if TIP.herbsLeft ~= 0 then
+        local left = 0
+        local get, load = C_Item and C_Item.GetItemNameByID, C_Item and C_Item.RequestLoadItemDataByID
+        for item, english in pairs(TIP.GATHER_HERBS) do
+            if not map.done or not map.done[item] then
+                local ok, herb = pcall(get or error, item)
+                if ok and type(herb) == "string" and canaccessvalue(herb) and herb ~= "" then
+                    map[TIP.GatherKey(herb)] = TIP.GATHER_NAMES[english]
+                    map.done = map.done or {}
+                    map.done[item] = true
+                else
+                    left = left + 1
+                    if load then pcall(load, item) end
+                end
+            end
+        end
+        TIP.herbsLeft = left
+    end
+    return map[TIP.GatherKey(name)]
+end
+
+-- a vein's name in any client language: { Mining, required skill }, or nil
+function TIP.VeinByName(name)
+    local map = TIP.veinNames
+    if not map then
+        map = {}
+        for required, list in pairs(TIP.GATHER_VEINS) do
+            for _, vein in ipairs(list) do map[TIP.GatherKey(vein)] = { 186, required } end
+        end
+        TIP.veinNames = map
+    end
+    return map[TIP.GatherKey(name)]
+end
+
+-- The game's gathering colours: red (too low), then orange for 25 points past the requirement (a
+-- skill-up every time), yellow for 25 more, green up to 100 past it, grey after
+TIP.GATHER_COLORS = {
+    red = { 1, 0.1, 0.1 }, orange = { 1, 0.5, 0.25 }, yellow = { 1, 1, 0 },
+    green = { 0.25, 0.75, 0.25 }, grey = { 0.5, 0.5, 0.5 },
+}
+
+-- [entry] = { skill line, required skill }, built once from GATHER_NODES
+function TIP.GatherEntry(entry)
+    local map = TIP.gatherEntries
+    if not map then
+        map = {}
+        for skillLine, byRequired in pairs(TIP.GATHER_NODES) do
+            for required, entries in pairs(byRequired) do
+                for _, id in ipairs(entries) do map[id] = { skillLine, required } end
+            end
+        end
+        TIP.gatherEntries = map
+    end
+    return map[entry]
+end
+
+-- The colour key for your skill against a requirement. rank is your own skill, effective adds gear and
+-- buffs: those let you gather a node above your rank, skill-ups still go by the rank.
+TIP.GATHER_MAX = 300   -- the highest skill a gathering profession reaches
+
+function TIP.GatherColor(required, rank, effective)
+    if (effective or rank) < required then return "red" end
+    local past = rank - required
+    if past < 25 then return "orange" end
+    if past < 50 then return "yellow" end
+    if past < 100 then return "green" end
+    return "grey"
+end
+
+-- Your profession on a skill line: name, rank, effective skill; nil when you don't have it or it can't
+-- be read
+function TIP.GatherSkill(skillLine)
+    local get = C_SkillInfo and C_SkillInfo.GetSkillLineInfoByID
+    if not get then return nil end
+    local ok, info = pcall(get, skillLine)
+    if not (ok and canaccessvalue(info) and type(info) == "table") then return nil end
+    local name, rank, modifier = info.name, info.rank, info.modifier
+    if not (canaccessvalue(name) and canaccessvalue(rank) and canaccessvalue(modifier)) then return nil end
+    if type(rank) ~= "number" or rank <= 0 then return nil end
+    if type(name) == "string" and name ~= "" then
+        TIP.gatherNames = TIP.gatherNames or {}
+        TIP.gatherNames[skillLine] = name
+    end
+    return name, rank, rank + (type(modifier) == "number" and modifier > 0 and modifier or 0)
+end
+
+-- The profession's name in the client's language without having it: the last one read, else the game's
+-- display name
+function TIP.GatherProfessionName(skillLine)
+    local known = TIP.gatherNames and TIP.gatherNames[skillLine]
+    if known then return known end
+    local get = C_TradeSkillUI and C_TradeSkillUI.GetTradeSkillDisplayName
+    if not get then return nil end
+    local ok, name = pcall(get, skillLine)
+    if ok and canaccessvalue(name) and type(name) == "string" and name ~= "" then return name end
+    return nil
+end
+
+-- The node a world object tooltip shows: { skill line, required skill }, or nil
+function TIP.GatherNode(data)
+    local guid = type(data) == "table" and Readable(data.guid)
+    local entry = type(guid) == "string" and tonumber(guid:match("^GameObject%-%d+%-%d+%-%d+%-%d+%-(%d+)"))
+    local node = entry and TIP.GatherEntry(entry)
+    if node then return node end
+    local title = LeftLine(1)
+    local name = title and Readable(title:GetText())
+    if type(name) ~= "string" or name == "" then return nil end
+    -- a herb by its herb's name, any language; the rest (veins) by their English names
+    node = TIP.HerbByName(name) or TIP.VeinByName(name)
+    if node then return node end
+    -- (any client: a node the game never translated shows its English name)
+    return TIP.GATHER_NAMES[name]
+end
+
+function TIP.OnTooltipSetObject(tip, data)
+    if tip ~= GameTooltip or not SafeToColor(tip) then return end
+    local db = GetDb()
+    if not (db and db.enabled) then return end
+    local node = TIP.GatherNode(data)
+    if not node then return end
+    local skillLine, required = node[1], node[2]
+    local name, rank, effective = TIP.GatherSkill(skillLine)
+    name = name or TIP.GatherProfessionName(skillLine)
+    local color = rank and TIP.GATHER_COLORS[TIP.GatherColor(required, rank, effective)]
+    local suffix = ": " .. required
+
+    -- the game's own line names the profession ("Herbalism" / "Requires Herbalism"); without a name,
+    -- the line under the node's name (a node always shows its requirement there)
+    local count = Readable(tip:NumLines()) or 0
+    local line
+    for i = 2, count do
+        local fs = LeftLine(i)
+        local text = fs and Readable(fs:GetText())
+        if type(text) == "string" and ((name and text:find(name, 1, true)) or (not name and i == 2)) then
+            line = fs
+            break
+        end
+    end
+    if line then
+        local text = line:GetText()
+        if text:sub(-#suffix) ~= suffix and text:sub(-#suffix - 2) ~= suffix .. "|r" then
+            if color then
+                -- coloured by your skill: the game's own colour codes go
+                line:SetText((text:gsub("|c%x%x%x%x%x%x%x%x", ""):gsub("|r", "")) .. suffix)
+            else
+                local body = text:match("^(.-)|r$")
+                line:SetText(body and (body .. suffix .. "|r") or (text .. suffix))
+            end
+        end
+        if color then line:SetTextColor(color[1], color[2], color[3]) end
+    elseif name then
+        local c = color or TIP.GATHER_COLORS.red
+        tip:AddLine(name .. suffix, c[1], c[2], c[3])
+    else
+        return
+    end
+    -- (at the top skill every node can be gathered: the line says nothing new, Kelvan 12-14)
+    if rank and rank < TIP.GATHER_MAX then tip:AddLine(L["Your skill: %d"]:format(rank), 1, 1, 1) end
+    -- (no Show: Blizzard shows the tooltip after every post-call ran, as for the item level line)
 end
 
 --------------------------------------------------
@@ -821,6 +1293,16 @@ function TIP.Mouseover(kind)
     if own ~= nil then return own end
     return db.mouseover == true
 end
+-- At the Cursor > Out of Combat: in a fight every tooltip goes back to
+-- Blizzard's spot. Read when a tooltip opens; the settings page reads TIP.Mouseover, never this.
+function TIP.AtCursor(kind)
+    if not TIP.Mouseover(kind) then return false end
+    local db = GetDb()
+    if not (db and db.mouseoverOutOfCombat) then return true end
+    local inCombat = UnitAffectingCombat("player")
+    if not canaccessvalue(inCombat) then inCombat = InCombatLockdown() end
+    return not inCombat
+end
 -- a kind's switch: the same as the main one is no exception
 function TIP.SetKindMouseover(kind, on)
     local db = GetDb()
@@ -848,7 +1330,7 @@ end
 local function OnAuraTipOwner(tip, owner)
     local kind = owner and ns.auraTipKind[owner]
     if not kind or ns.IsGamepadUI() then return end
-    if TIP.Mouseover(kind == "group" and "groupAuras" or "auras") then pcall(tip.SetAnchorType, tip, "ANCHOR_CURSOR_RIGHT", TIP.CursorOffset()) end
+    if TIP.AtCursor(kind == "group" and "groupAuras" or "auras") then pcall(tip.SetAnchorType, tip, "ANCHOR_CURSOR_RIGHT", TIP.CursorOffset()) end
 end
 local function HookAuraTooltips()
     for _, tip in ipairs({ GameTooltip, _G.AuraButtonTooltip }) do
@@ -868,11 +1350,13 @@ local function ApplyAnchor(tooltip, parent)
     tooltip.fuiOther = kind == "other" or nil
 
     -- the Gamepad UI has no cursor to follow
-    if not ns.IsGamepadUI() and TIP.Mouseover(kind) then
+    local atCursor = not ns.IsGamepadUI() and TIP.AtCursor(kind)
+    TIP.worldAtCursor = (atCursor and kind == "world") or nil
+    if atCursor then
         -- (the anchor alone, as for aura tooltips above: a second SetOwner clears the tooltip again, and that
-        -- clearing - its money, inserted frames, style - then ran as FlareUI). Blizzard's default anchor has
+        -- clearing - its money, inserted frames, style - would run as FlareUI). Blizzard's default anchor has
         -- already pinned it to the HUD Tooltip box: that point goes first, or the tooltip hangs off both the
-        -- box and the cursor and jumps as it resizes (capo 11-30, recipe tooltips)
+        -- box and the cursor and jumps as it resizes (recipe tooltips)
         tooltip:ClearAllPoints()
         pcall(tooltip.SetAnchorType, tooltip, "ANCHOR_CURSOR_RIGHT", TIP.CursorOffset())
         return
@@ -976,6 +1460,7 @@ function TIP:Init()
     add(Enum.TooltipDataType.Item, OnTooltipSetItem)
     add(Enum.TooltipDataType.Spell, OnTooltipSetSpell)
     add(Enum.TooltipDataType.UnitAura, OnTooltipSetAura)
+    if Enum.TooltipDataType.Object then add(Enum.TooltipDataType.Object, TIP.OnTooltipSetObject) end
     add(TooltipDataProcessor.AllTypes, OnTooltipSetAny)
 
     -- "Show threat" off: a line pre-call returning true drops the threat line without a gap
@@ -996,11 +1481,11 @@ function TIP:Init()
     end)
 
     GameTooltip:HookScript("OnShow", OnTooltipShow)
-    GameTooltip:HookScript("OnHide", function(tip) tip.fuiOther = nil end)
+    GameTooltip:HookScript("OnHide", function(tip) tip.fuiOther = nil; TIP.worldAtCursor = nil end)
 
     -- Blizzard restyles tooltips often: the colours go back on after each restyle
     hooksecurefunc("SharedTooltip_SetBackdropStyle", function(tip)
-        if tip == GameTooltip or tip == _G.ItemRefTooltip then ApplyColors(tip, nil) end
+        if tip == GameTooltip or tip == _G.ItemRefTooltip or tip == _G.AuraButtonTooltip then ApplyColors(tip, nil) end
     end)
     hooksecurefunc("GameTooltip_SetDefaultAnchor", ApplyAnchor)
     HookAuraTooltips()
@@ -1009,6 +1494,15 @@ function TIP:Init()
         EventUtil.ContinueOnAddOnLoaded("Blizzard_AuraContainer", HookAuraTooltips)
     end
 
+    -- Hold Shift for Details: the open tooltip is built again as Shift goes down or up, through Blizzard's
+    -- own refresh, so the IDs and item level come and go with the comparison
+    TIP.shiftWatch = TIP.shiftWatch or CreateFrame("Frame")
+    TIP.shiftWatch:RegisterEvent("MODIFIER_STATE_CHANGED")
+    TIP.shiftWatch:SetScript("OnEvent", function(_, _, key) TIP.OnShiftChanged(key) end)
+    TIP.worldWatch = TIP.worldWatch or CreateFrame("Frame")
+    TIP.worldWatch:RegisterEvent("WORLD_CURSOR_TOOLTIP_UPDATE")
+    TIP.worldWatch:SetScript("OnEvent", function() TIP.OnWorldCursor() end)
+
     ns.AfterSettingsLoaded(ApplyCompare)   -- (a Blizzard setting: once the game has loaded its own)
     ApplyFonts()
     ApplyScaleToAll()
@@ -1016,6 +1510,33 @@ function TIP:Init()
     if EventUtil and EventUtil.ContinueOnAddOnLoaded then
         EventUtil.ContinueOnAddOnLoaded("MultiLanguage", function() TIP.StyleBackdropTip(_G.TranslationTooltipFrame) end)
     end
+end
+
+-- At the Cursor, a world unit or object: Blizzard fades its tooltip out over 1-2 s once the mouse leaves
+-- it, and a tooltip on the pointer trails it all that time. Blizzard hides one it put at
+-- the cursor itself at once; so does this. Only with nothing left
+-- under the mouse: a soft target's tooltip still has content and stays.
+function TIP.OnWorldCursor()
+    local tip = GameTooltip
+    if not (TIP.worldAtCursor and tip and not tip:IsForbidden() and tip:IsShown()) then return end
+    local get = C_TooltipInfo and C_TooltipInfo.GetWorldCursor
+    if not get or get() then return end
+    TIP.worldAtCursor = nil
+    tip:Hide()
+end
+
+-- only an item or spell tooltip with IDs or the item level on has something to add or take away
+function TIP.OnShiftChanged(key)
+    if key ~= "LSHIFT" and key ~= "RSHIFT" then return end
+    local db = GetDb()
+    if not (db and db.compareShift and (db.showItemID or db.showSpellID or db.itemLevel)) then return end
+    local tip = GameTooltip
+    if not tip or tip:IsForbidden() or not tip:IsShown() or not tip.RefreshData then return end
+    local data = tip.GetPrimaryTooltipData and tip:GetPrimaryTooltipData()
+    local T = Enum.TooltipDataType
+    local kind = data and canaccessvalue(data.type) and data.type
+    if not (T and (kind == T.Item or kind == T.Spell or kind == T.UnitAura)) then return end
+    pcall(tip.RefreshData, tip)
 end
 
 -- A plain backdrop tooltip from another addon, shown with the main one: its background and border
@@ -1146,9 +1667,7 @@ do
         if db.nameColor == "class" then name = ColorToHex(class[1], class[2], class[3]) .. name .. "|r" end
         local lines = { { name, title = true } }
         if db.showGuild ~= false then
-            local guild = "<Dawnwatch>"
-            if db.showGuildRank then guild = guild .. " (" .. (_G.GUILD_RANK1_DESC or "Officer") .. ")" end
-            lines[#lines + 1] = { guild }
+            lines[#lines + 1] = { TIP.GuildText("Dawnwatch", db.showGuildRank and (_G.GUILD_RANK1_DESC or "Officer") or nil) }
         end
         -- "Level N" in the difficulty colour, the rest white with the class name (ColorLevelLine)
         local level = 60

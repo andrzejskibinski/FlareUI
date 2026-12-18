@@ -61,7 +61,9 @@ local BUTTON_ATLAS = { [0] = "pass", [1] = "need", [2] = "greed", [4] = "transmo
 local RANK = { [1] = 1, [4] = 2, [2] = 3, [0] = 4 }
 
 local sessions, order = {}, {}   -- rollID -> session; sessions by start
-local bound = {}                  -- "encounter:lootListKey" -> session, or true once forgotten
+local bound = {}                  -- DropKey -> session, or true once forgotten
+local sharedKeys = {}             -- "encounter:lootListKey" -> true once two drops were seen under it
+local ended = {}                  -- rollID -> true once the game ended your part of it (Recover leaves it alone)
 local guard, scroll, hold = 0, 0, 0
 local holder, win, more, queued
 local Refresh, BindAll, FitHolder
@@ -172,7 +174,7 @@ local function RollsTooltip(owner, title, rollInfos)
 end
 
 local function ItemTooltip(owner, link, rollID)
-    if not Tip(owner, "ANCHOR_RIGHT") then return end
+    if not Tip(owner, ns.ItemTipAnchor(owner)) then return end
     if rollID then
         GameTooltip:SetLootRollItem(rollID)
     elseif link and link:find("item:") then
@@ -222,6 +224,7 @@ local function Close(s)
     if s.pending and s.asked and not s.confirmed and GetTime() >= s.t0 + s.duration - 1 then
         s.pending = nil   -- the "will bind to you" question was never answered
     end
+    s.assumed = not (s.choice or s.pending)   -- (the loot history can still know better)
     s.choice = s.choice or s.pending or 0   -- no click: timed out, a pass
     s.pending = nil
     StaticPopup_Hide("CONFIRM_LOOT_ROLL", s.rollID)
@@ -278,8 +281,8 @@ local function StartRoll(rollID, rollTimeMs, resumed)
     rollTimeMs = rollTimeMs or (C_Loot and C_Loot.GetLootRollDuration and C_Loot.GetLootRollDuration(rollID))
     local s = NewSession(rollID, (rollTimeMs or 60000) / 1000)
     if resumed then
-        -- (12-01 audit BG-6) it began before now: its start comes from the time left (when the game's answer can
-        -- be), and no "since" mark, which would drop its own history entry (no leader, "No result")
+        -- it began before now: its start comes from the time left (when the game's answer can be read),
+        -- and no "since" mark, which would drop its own history entry (no leader, "No result")
         local left = GetLootRollTimeLeft and GetLootRollTimeLeft(rollID)
         left = (not canaccessvalue or canaccessvalue(left)) and type(left) == "number" and left / 1000 or nil
         if left and left >= 0 and left <= s.duration + 1 then s.t0 = GetTime() - (s.duration - left) end
@@ -295,12 +298,58 @@ local function StartRoll(rollID, rollTimeMs, resumed)
             C_Timer.After(5, CloseLate)
             return
         end
+        ended[rollID] = true
         Close(s)
         Refresh()
     end
     C_Timer.After(math_max(0, s.t0 + s.duration - GetTime()) + 5, CloseLate)
     ReadItem(s)
     Refresh()
+end
+
+-- An auto-roll can answer a roll inside its own START_LOOT_ROLL handler, before this file's has run: the roll, its
+-- "will bind to you" question and even its CANCEL_LOOT_ROLL then come while there is no card yet. They are kept
+-- here by roll ID and given to the card when it is made (only within EARLY_TIME: the game uses the numbers again).
+LR.early = {}
+LR.EARLY_TIME = 1
+LR.SAME_ROLL = 2   -- seconds: a rolling card this new when its START_LOOT_ROLL comes is that roll (Recover found it)
+function LR.Early(rollID)
+    local e = LR.early[rollID]
+    if not e or GetTime() - e.t > LR.EARLY_TIME then
+        e = {}
+        LR.early[rollID] = e
+    end
+    e.t = GetTime()
+    return e
+end
+
+function LR.TakeEarly(s)
+    local e = LR.early[s.rollID]
+    LR.early[s.rollID] = nil
+    if not e or GetTime() - e.t > LR.EARLY_TIME or s.status ~= "rolling" then return end
+    s.pending, s.confirmed = e.choice, e.confirmed
+    if e.over then
+        ended[s.rollID] = true
+        Close(s)
+    elseif e.asked and s.pending and not s.confirmed then
+        LR.WatchConfirm(s)
+    end
+    Refresh()
+end
+
+-- Every roll the game still waits on you for has a card: one whose start was missed, or whose card went too
+-- early, comes back without a /reload (run on each loot event)
+local function Recover()
+    for _, rollID in ipairs(GetActiveLootRollIDs and GetActiveLootRollIDs() or {}) do
+        local s = sessions[rollID]
+        if not ended[rollID] and not (s and s.status == "rolling") then
+            if s then
+                RemoveQuiet(s)
+                if s.key then bound[s.key] = nil end
+            end
+            StartRoll(rollID, nil, true)
+        end
+    end
 end
 
 local function TimeLeft(s)
@@ -347,30 +396,41 @@ local function WatchConfirm(s)
         waited = waited + 0.1
     end)
 end
+LR.WatchConfirm = WatchConfirm
 
 --------------------------------------------------
 -- 3. LOOT HISTORY (the game's)
 --------------------------------------------------
 -- an exact link beats a bare item ID; copies of one item bind only by your choice
 -- (every value from the game's loot history goes through Safe before it indexes or is compared)
+local function Finished(drop)
+    return (Safe(drop.winner) or Safe(drop.allPassed)) and true or false
+end
+
+-- the game still waits for your choice on it: no drop that ended, or that you chose on, can be this roll's
+local function Unanswered(s)
+    return s.status == "rolling" and not s.pending and not s.sample and StillOpen(s.rollID)
+end
+
 local function Pick(drop)
+    local over = Finished(drop)
     local link = Safe(drop.itemHyperlink)
     if type(link) ~= "string" then link = nil end
     local start = Safe(drop.startTime)
     if type(start) ~= "number" then start = nil end
+    -- the history's clock: milliseconds, told by the roll's length
+    local length = Safe(drop.duration)
+    local slack = type(length) == "number" and length > 1000 and 5000 or 5
     local mine, id = StateType(drop.playerRollState), ItemID(link)
     local exact, loose = {}, {}
     for _, s in pairs(sessions) do
-        if not s.key and not s.sample and s.loaded and not (s.since and start and start < s.since - 5) then
-            if link and s.link == link then
-                exact[#exact + 1] = s
-            elseif id and id == ItemID(s.link) then
-                loose[#loose + 1] = s
-            end
+        if not s.key and not s.sample and s.loaded and not (s.since and start and start < s.since - slack) then
+            local pool = link and s.link == link and exact or id and id == ItemID(s.link) and loose
+            if pool and not (over and Unanswered(s)) then pool[#pool + 1] = s end
         end
     end
     local pool = #exact > 0 and exact or loose
-    if #pool == 1 and (not mine or not pool[1].choice or pool[1].choice == mine) then return pool[1] end
+    if #pool == 1 and (not mine or not pool[1].choice or pool[1].assumed or pool[1].choice == mine) then return pool[1] end
     local best
     for _, s in ipairs(pool) do
         if mine and s.choice == mine and (not best or s.rollID < best.rollID) then best = s end
@@ -378,12 +438,31 @@ local function Pick(drop)
     return best
 end
 
--- "encounter:lootListKey", or nil when either can't be read
+-- "encounter:lootListKey:item", or nil when one can't be read. The item is part of it: the game files two
+-- drops under one encounter and list key (two corpses of one trash encounter), and by the key alone the end
+-- of one closed the other's card while you could still roll on it.
 local function DropKey(encounterID, drop)
     encounterID, drop = Safe(encounterID), Safe(drop)
     local listKey = type(drop) == "table" and Safe(drop.lootListKey) or nil
     if encounterID == nil or listKey == nil then return nil end
-    return encounterID .. ":" .. listKey
+    return encounterID .. ":" .. listKey .. ":" .. (ItemID(Safe(drop.itemHyperlink)) or "?")
+end
+
+-- Two copies of one item are paired by the order they come in, a guess. A drop that ended, or that you chose
+-- on, while its roll still waits for you was paired the wrong way round: it changes places with the copy you
+-- answered. Returns that copy's session, or nil.
+local function SwapCopy(s)
+    local id = ItemID(s.link)
+    for _, t in ipairs(order) do
+        if t ~= s and t.key and not t.sample and id and ItemID(t.link) == id and not Unanswered(t)
+            and not (t.drop and (Finished(t.drop) or StateType(t.drop.playerRollState))) then
+            s.key, t.key = t.key, s.key
+            s.drop, t.drop = t.drop, s.drop
+            bound[s.key], bound[t.key] = s, t
+            s.choice = nil
+            return t
+        end
+    end
 end
 
 local function OnDrop(encounterID, drop)
@@ -391,15 +470,37 @@ local function OnDrop(encounterID, drop)
     if not key then return end
     local s = bound[key]
     if s == true then return end
+    local mine, over = StateType(drop.playerRollState), Finished(drop)
+    if s and (mine or over) and Unanswered(s) then
+        local other = SwapCopy(s)
+        if other then
+            s = other
+        elseif over then
+            -- an older drop: this roll waits for its own
+            s.key, s.drop, bound[key] = nil, nil, nil
+            s = nil
+        else
+            mine = nil
+        end
+    end
     if not s then
         s = Pick(drop)
         if not s then return end
         s.key, bound[key] = key, s
+        if mine and Unanswered(s) then mine = nil end
     end
     s.drop = drop
-    local mine = StateType(drop.playerRollState)
-    if mine then s.choice, s.pending = mine, nil end
-    if Safe(drop.winner) or Safe(drop.allPassed) then
+    if mine then
+        local answered = s.pending == mine or not StillOpen(s.rollID)
+        s.choice, s.pending, s.assumed = mine, nil, nil
+        -- the history has your choice and the game no longer waits for one: the buttons go, also when the roll's
+        -- CANCEL_LOOT_ROLL was missed
+        if answered and not over then
+            ended[s.rollID] = true
+            Close(s)
+        end
+    end
+    if over then
         Close(s)
         s.unknown = nil
         Finish(s)
@@ -420,11 +521,33 @@ function BindAll(encounterID)
     for _, e in ipairs(list) do
         local id = Safe(e.encounterID)
         if id ~= nil then
+            local seen = {}
             for _, drop in ipairs(C_LootHistory.GetSortedDropsForEncounter(id) or {}) do
                 local key = DropKey(id, drop)
+                local listKey = key and Safe(drop.lootListKey)
+                if listKey then
+                    if seen[listKey] then sharedKeys[id .. ":" .. listKey] = true end
+                    seen[listKey] = true
+                end
                 if key and bound[key] == nil then OnDrop(id, drop) end
             end
         end
+    end
+end
+
+-- A drop changed. Its key can hold two drops and the game hands over the first one only: with a key known
+-- to be shared, or a roll still without its drop, every drop under it is read.
+local function DropChanged(encounterID, listKey)
+    encounterID, listKey = Safe(encounterID), Safe(listKey)
+    if encounterID == nil or listKey == nil or #order == 0 then return end
+    local drop = C_LootHistory.GetSortedInfoForDrop(encounterID, listKey)
+    if drop then OnDrop(encounterID, drop) end
+    if not C_LootHistory.GetSortedDropsForEncounter then return end
+    local key = DropKey(encounterID, drop)
+    if type(key and bound[key]) ~= "table" then BindAll(encounterID) end   -- (reads only while a roll has no drop)
+    if not sharedKeys[encounterID .. ":" .. listKey] then return end
+    for _, other in ipairs(C_LootHistory.GetSortedDropsForEncounter(encounterID) or {}) do
+        if Safe(other.lootListKey) == listKey then OnDrop(encounterID, other) end
     end
 end
 
@@ -445,24 +568,12 @@ local function Panel(frame)
         rock:SetHorizTile(true)
         rock:SetVertTile(true)
         -- the settings window's ground, "Rock, natural" (Settings/Panel.lua LOOK_BG): the rock as it is,
-        -- the wash and glow kept hidden; the shade toward the bottom stays. For the bronze look: the wash
-        -- at 0.62 and the glow shown.
-        local wash = frame:CreateTexture(nil, "BACKGROUND", nil, 2)
-        wash:SetAllPoints(rock)
-        wash:SetColorTexture(0.05, 0.038, 0.026, 0)
-        wash:Hide()
-        local glow = frame:CreateTexture(nil, "BACKGROUND", nil, 3)
-        glow:SetPoint("TOPLEFT", rock)
-        glow:SetPoint("TOPRIGHT", rock)
-        glow:SetHeight(2 * HEADER)
-        glow:SetColorTexture(1, 1, 1)
-        glow:SetGradient("VERTICAL", CreateColor(0.55, 0.41, 0.22, 0), CreateColor(0.55, 0.41, 0.22, 0.20))
-        glow:Hide()
+        -- with a shade toward the bottom
         local shade = frame:CreateTexture(nil, "BACKGROUND", nil, 3)
         shade:SetAllPoints(rock)
         shade:SetColorTexture(1, 1, 1)
         shade:SetGradient("VERTICAL", CreateColor(0, 0, 0, 0.45), CreateColor(0, 0, 0, 0))
-        frame.skin = { rock, wash, glow, shade }
+        frame.skin = { rock, shade }
     end
     -- (always full strength, no Background Opacity: see-through reads badly)
 end
@@ -662,7 +773,7 @@ local function Release(card)
     end
 end
 
--- (siiloquin) Shift (Blizzard's Compare Items key) over the rest of the card shows the item with
+-- Shift (Blizzard's Compare Items key) over the rest of the card shows the item with
 -- the comparison, as over its icon; let go, everyone's rolls again. Blizzard adds the comparison only
 -- as a tooltip is made, so a Shift pressed or let go while pointing makes it again (MODIFIER_STATE_CHANGED,
 -- listened to only while pointing at a card).
@@ -1306,20 +1417,40 @@ local function GetLayoutStore(layoutName)
     return store[MOVER_KEY]
 end
 
+-- Growth (tweaks.lootRollGrowth): "down" hangs the window from the Edit Mode spot's top edge, "up"
+-- stands it on the bottom edge, as the Loot Window
+function LR.GrowsUp()
+    local db = GetDb()
+    return db and db.lootRollGrowth == "up" or false
+end
+
+function LR.Place()
+    if not (win and holder) then return end
+    win:ClearAllPoints()
+    if LR.GrowsUp() then
+        win:SetPoint("BOTTOMLEFT", holder, "BOTTOMLEFT")
+    else
+        win:SetPoint("TOPLEFT", holder, "TOPLEFT")
+    end
+end
+
 -- The holder is the Edit Mode box. Outside Edit Mode it is the header (W x HEADER): the saved spot is
 -- that box's. While the samples show it covers the whole window, so the selection
--- and the snapping take all of it; it keeps its top left, where the window hangs from (the window
--- grows down). Re-fitted after every Refresh (samples in or out, rows coming and going).
+-- and the snapping take all of it; it keeps the corner the window hangs from (top left growing down,
+-- bottom left growing up). Re-fitted after every Refresh (samples in or out, rows coming and going).
 function FitHolder()
     if not holder then return end
     local scale = Scale()
     local height = (LR.previewing and win:IsShown()) and win:GetHeight() or HEADER
     local w, h = W * scale, height * scale
     if math.abs(holder:GetWidth() - w) < 0.01 and math.abs(holder:GetHeight() - h) < 0.01 then return end
-    local left, top = holder:GetLeft(), holder:GetTop()
+    local left, top, bottom = holder:GetLeft(), holder:GetTop(), holder:GetBottom()
     holder:SetSize(w, h)
-    if left and top then
-        holder:ClearAllPoints()
+    if not (left and top and bottom) then return end
+    holder:ClearAllPoints()
+    if LR.GrowsUp() then
+        holder:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", left, bottom)
+    else
         holder:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
     end
 end
@@ -1341,15 +1472,18 @@ local function ApplyScale()
 end
 
 -- Edit Mode measured the whole window: the spot saved is the header box's at the same top left (the
--- same point, its x unchanged as the width is). Reset Position hands over the default as it is.
+-- same point, its x unchanged as the width is; growing up, at the same bottom left). Reset Position
+-- hands over the default as it is.
 local function OnMoved(_, layoutName, point, x, y)
     local store = GetLayoutStore(layoutName)
     if not store then return end
     local reset = point == DEFAULTS.point and x == DEFAULTS.x and y == DEFAULTS.y
-    local left, top = holder:GetLeft(), holder:GetTop()
+    local left, top, bottom = holder:GetLeft(), holder:GetTop(), holder:GetBottom()
     local headerH = HEADER * Scale()
     if not reset and left and top and holder:GetHeight() > headerH + 0.5 then
         local screenH = UIParent:GetHeight()
+        local up = LR.GrowsUp() and bottom
+        if up then top = bottom + headerH end
         if point:find("TOP") then
             y = top - screenH
         elseif point:find("BOTTOM") then
@@ -1358,10 +1492,31 @@ local function OnMoved(_, layoutName, point, x, y)
             y = top - headerH / 2 - screenH / 2
         end
         holder:ClearAllPoints()
-        holder:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+        if up then
+            holder:SetPoint("BOTTOMLEFT", UIParent, "BOTTOMLEFT", left, bottom)
+        else
+            holder:SetPoint("TOPLEFT", UIParent, "BOTTOMLEFT", left, top)
+        end
     end
     store.point, store.x, store.y = point, math_floor(x + 0.5), math_floor(y + 0.5)
     if reset then ApplyPosition(layoutName) end
+end
+
+-- Growth, also on Bags & Looting > Loot Roll Window (Malkkav 12-16: in both places)
+function LR.GrowthSetting()
+    return { name = L["Growth"], kind = LEM.SettingType.Dropdown, default = "down",
+        values = {
+            { text = L["Down"], value = "down", isRadio = true },
+            { text = L["Up"], value = "up", isRadio = true },
+        },
+        desc = L["Down keeps the window's top edge in place, Up its bottom edge."],
+        get = function() return LR.GrowsUp() and "up" or "down" end,
+        set = function(_, value)
+            local db = GetDb()
+            if not db then return end
+            db.lootRollGrowth = value == "up" and "up" or "down"
+            LR.Place()
+        end }
 end
 
 local function ScaleSetting()
@@ -1376,7 +1531,7 @@ local function ScaleSetting()
 end
 
 --------------------------------------------------
--- 7b. FADE IN COMBAT (Edit Mode's Fading, off; Aethamus). Not a Visibility element: those say when
+-- 7b. FADE IN COMBAT (Edit Mode's Fading, off). Not a Visibility element: those say when
 -- a frame shows, and this window shows only while something is rolled. Pointing at it brings it back, and
 -- so do the last seconds (URGENT) of a roll you have not chosen on; after the fight it is back at once.
 --------------------------------------------------
@@ -1543,6 +1698,17 @@ function LR:ShouldLoad()
         and GameEvent and GameEvent.UnregisterInternalEvent and not ns.IsGamepadUI() and true or false
 end
 
+-- Compatibility with ConsolePort: its controller cursor reaches Blizzard's GroupLootFrame1-4 by name and not
+-- our window, so the cursor could not get to the roll buttons (Nonayno 12-16). Its API adds the window to the
+-- frames it moves through, and it then picks the window up when it shows, as Blizzard's.
+function LR.ForControllers(frame)
+    local add = function()
+        local cp = _G.ConsolePort
+        if cp and cp.AddInterfaceCursorFrame then pcall(cp.AddInterfaceCursorFrame, cp, frame) end
+    end
+    if EventUtil and EventUtil.ContinueOnAddOnLoaded then EventUtil.ContinueOnAddOnLoaded("ConsolePort", add) else add() end
+end
+
 function LR:Init()
     if holder then return end
     -- Blizzard's roll frames stay closed: START_LOOT_ROLL reaches them through GameEvent only
@@ -1550,15 +1716,34 @@ function LR:Init()
     MuteBlizzardRolls()
     -- OK on the "will bind to you" question (Blizzard's dialog, or Skip Loot Confirmations)
     hooksecurefunc("ConfirmLootRoll", function(rollID)
-        local s = sessions[Safe(rollID) or false]
+        rollID = Safe(rollID) or false
+        local s = sessions[rollID]
         if s then s.confirmed = true end
+        if LR.early[rollID] then LR.early[rollID].confirmed = true end
+    end)
+    -- a roll made elsewhere (another addon's auto-roll, a macro) counts as the player's choice, as a click
+    -- here does: without it the card kept its buttons open and the roll closed as a pass
+    hooksecurefunc("RollOnLoot", function(rollID, rollType)
+        rollID, rollType = Safe(rollID) or false, Safe(rollType)
+        local s = sessions[rollID]
+        if not rollID or type(rollType) ~= "number" then return end
+        if not s or s.status ~= "rolling" then
+            LR.Early(rollID).choice = rollType
+            return
+        end
+        if s.sample then return end
+        if s.pending == rollType or s.choice then return end
+        s.pending, s.asked, s.confirmed = rollType, nil, nil
+        Refresh()
     end)
 
     holder = CreateFrame("Frame", "FlareUI_LootRolls", UIParent)
     holder:SetClampedToScreen(true)
-    win = CreateFrame("Frame", nil, UIParent, "BackdropTemplate")
+    -- (named: ConsolePort's cursor tracks frames by name, LR.ForControllers)
+    win = CreateFrame("Frame", "FlareUI_LootRollWindow", UIParent, "BackdropTemplate")
     win:SetWidth(W)
-    win:SetPoint("TOPLEFT", holder, "TOPLEFT")
+    LR.ForControllers(win)
+    LR.Place()
     -- above every window, level with Blizzard's popups: they come to the front when clicked (a bind question)
     win:SetFrameStrata("DIALOG")
     win:SetClampedToScreen(true)
@@ -1640,7 +1825,7 @@ function LR:Init()
     LR.inCombat = InCombatLockdown()
     LR.UpdateFade(true)
     local Section, settings = ns.EditSections()
-    Section("Frame", { ScaleSetting() })
+    Section("Frame", { LR.GrowthSetting(), ScaleSetting() })
     Section("Fading", LR.FadeSettings())
     LEM:AddFrameSettings(holder, settings)
     LEM:RegisterCallback("layout", function(layoutName) ApplyPosition(layoutName) end)
@@ -1659,35 +1844,64 @@ function LR:Init()
     end
     events:SetScript("OnEvent", function(_, event, a, b)
         if event == "START_LOOT_ROLL" then
+            -- an ended roll of the same number still on show gives way
+            ended[a] = nil
+            local old = sessions[a]
+            if old and old.status ~= "rolling" then RemoveQuiet(old) end
+            -- (#311) so does one still marked rolling from an earlier start: its end was missed (a loading
+            -- screen) and the game now uses the number for a new item, which got no card until a /reload.
+            -- One started moments ago is this same roll, found first by Recover.
+            if old and old.status == "rolling" and not old.sample and GetTime() - old.t0 > LR.SAME_ROLL then
+                Close(old)
+                RemoveQuiet(old)
+            end
             StartRoll(a, b)
+            if sessions[a] then LR.TakeEarly(sessions[a]) end
+            Recover()
         elseif event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
             LR.inCombat = event == "PLAYER_REGEN_DISABLED"
             LR.UpdateFade()
         elseif event == "CONFIRM_LOOT_ROLL" then
             local s = sessions[a]
-            if s and s.status == "rolling" then WatchConfirm(s) end
+            if s and s.status == "rolling" then
+                WatchConfirm(s)
+            elseif LR.early[a] then
+                LR.Early(a).asked = true
+            end
         elseif event == "CANCEL_LOOT_ROLL" then
+            ended[a] = true
             local s = sessions[a]
+            if not s or s.status ~= "rolling" then LR.Early(a).over = true end
             if s then
                 Close(s)
                 Refresh()
             end
         elseif event == "CANCEL_ALL_LOOT_ROLLS" then
             for _, s in ipairs(order) do
-                if not s.sample then Close(s) end
+                if not s.sample then
+                    ended[s.rollID] = true
+                    Close(s)
+                end
             end
             Refresh()
         elseif event == "LOOT_HISTORY_UPDATE_DROP" then
-            OnDrop(a, C_LootHistory.GetSortedInfoForDrop(a, b))
+            Recover()
+            DropChanged(a, b)
         elseif event == "LOOT_HISTORY_UPDATE_ENCOUNTER" then
+            Recover()
             BindAll(a)
         elseif event == "LOOT_HISTORY_CLEAR_HISTORY" then
             wipe(bound)
+            wipe(sharedKeys)
         elseif event == "INPUT_DEVICE_INTERFACE_TRANSITION" then
             -- into or out of the Gamepad UI: the window steps back or returns (Refresh), once the style is set
             C_Timer.After(0, Refresh)
         elseif event == "PLAYER_ENTERING_WORLD" then
-            for _, rollID in ipairs(GetActiveLootRollIDs and GetActiveLootRollIDs() or {}) do StartRoll(rollID, nil, true) end
+            wipe(LR.early)
+            for rollID in pairs(ended) do
+                if not sessions[rollID] then ended[rollID] = nil end
+            end
+            Recover()
         end
     end)
 end

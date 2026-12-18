@@ -4,7 +4,7 @@ local _, ns = ...
 -- NAMEPLATE EXTRAS
 -- The parts of the Nameplates module that came out of Quality of Life (nothing in
 -- Quality of Life may decide what plates show): the In Combat choice of Show Enemy Plates and Show
--- Friendly Plates, and the combo points under your target's plate.
+-- Friendly Plates, the combo points under your target's plate, and Hide Level Box on Blizzard's plates.
 --------------------------------------------------
 local NP = ns.Nameplates
 if not NP then return end
@@ -66,6 +66,45 @@ function NP.FriendlyHeld()
     return held
 end
 
+-- HIDE FRIENDLY PLAYERS IN CITIES (nameplates.friendlyCityHide): while you rest (cities and inns: IsResting, as
+-- the Outside Cities tick), only the friendly players switch is held at 0, so friendly NPCs and their Name Only
+-- plates stay. The player's own value is kept (cityFriendly) and comes back when you leave. With In Combat on,
+-- its own hold already keeps all three at 0 out of a fight: then only the fight's start leaves players off.
+-- The game takes no switch in a fight: a city entered or left in one changes as the fight ends.
+function NP.CityHides()
+    local db = DB()
+    return db and db.friendlyCityHide and IsResting and IsResting() and true or false
+end
+function NP.ApplyCityHide()
+    if InCombatLockdown() then return end
+    local db, forced = DB(), Forced("cityFriendly")
+    local hide = NP.CityHides() and not (db and db.friendlyInCombat)
+    if hide then
+        if forced.cityFriendly == nil then forced.cityFriendly = GetCVarBool(NP.FRIENDLY_CVARS[1]) and "1" or "0" end
+        Write(NP.FRIENDLY_CVARS[1], "0")
+    elseif forced.cityFriendly ~= nil then
+        Write(NP.FRIENDLY_CVARS[1], forced.cityFriendly)
+        forced.cityFriendly = nil
+    end
+end
+-- the picks the player made ("101": players, NPCs, minions), whichever hold keeps them; and setting them so
+function NP.FriendlyChoice()
+    local held = NP.FriendlyHeld()
+    if held then return held end
+    local picks, city = NP.FriendlyPicks(), Forced("cityFriendly").cityFriendly
+    if city == "0" or city == "1" then picks = city .. picks:sub(2) end
+    return picks
+end
+function NP.SetFriendlyChoice(picks)
+    if NP.FriendlyHeld() then Forced("combatFriendly").combatFriendly = picks return end
+    local forced = Forced("cityFriendly")
+    if forced.cityFriendly ~= nil then
+        forced.cityFriendly = picks:sub(1, 1)
+        picks = "0" .. picks:sub(2)
+    end
+    NP.SetFriendlyPicks(picks)
+end
+
 function NP.ApplyCombatShow()
     -- (once the game has loaded its own settings: before that the saved value would undo it)
     if ns.AfterSettingsLoaded and not ns.SettingsReady() then
@@ -84,6 +123,8 @@ function NP.ApplyCombatShow()
         Write("nameplateShowEnemies", forced.combatPlates)
         forced.combatPlates = nil
     end
+    -- (first: In Combat turned on takes the player's own players value, not the city's 0)
+    NP.ApplyCityHide()
     forced = Forced("combatFriendly")
     local held = NP.FriendlyHeld()
     if db and db.friendlyInCombat then
@@ -99,16 +140,16 @@ function NP.ApplyCombatShow()
     end
 end
 
--- (Deathcomz 12-01) In Combat is only ever changed on the Visibility tab. A switch flipped outside a fight
--- (Blizzard's V and Ctrl+V keys, its settings, another addon) lasts until the fight after it ends: taking those
--- for the player's choice dropped In Combat unseen, and a second key press left the plates Off.
+-- In Combat is only ever changed on the Visibility tab. A switch flipped outside a fight (Blizzard's V and
+-- Ctrl+V keys, its settings, another addon) lasts until the fight after it ends: taking those for the
+-- player's choice would drop In Combat unseen, and a second key press would leave the plates Off.
 local function OnCombat(_, event)
     if event ~= "PLAYER_REGEN_DISABLED" then NP.ApplyCombatShow() return end
     -- still allowed: combat lockdown begins right after this event
     local db = DB()
     if db and db.enemyInCombat then SetEnemyPlates(true) end
     local held = db and db.friendlyInCombat and NP.FriendlyHeld()
-    if held then NP.SetFriendlyPicks(held) end
+    if held then NP.SetFriendlyPicks(NP.CityHides() and ("0" .. held:sub(2)) or held) end
 end
 
 --------------------------------------------------
@@ -131,7 +172,7 @@ local row, events
 -- the points keep their share of the plate: as much bigger or smaller as the plate is wider or narrower than
 -- the default one
 NP.COMBO_WIDTH = 150   -- (enemies' own default: Nameplates.lua C.ENEMY_BASE)
--- pct: the type's Combo Point Scale (comboScale, 100 = as wide plates make them; JANGIREY 11-30)
+-- pct: the type's Combo Point Scale (comboScale, 100 = as wide plates make them)
 function NP.ComboScale(width, pct)
     local k = (type(pct) == "number" and pct > 0) and pct / 100 or 1
     if type(width) ~= "number" then return k end
@@ -271,11 +312,13 @@ end
 -- Its liquid on our plates' health, as on the unit frames (UnitFrames.lua ns.SAB). No option of ours: its own
 -- Nameplates switches decide (enemy and friendly plates, off by default there), with its Other Addons' Bars on and
 -- as many plates as it takes itself. Its settings are only read (it has no function for these two).
--- Its AddBar takes no nameplate token, so a bar is handed over with no unit ("none": it follows the bar's own
--- value and colour), or as "target" on your target's plate, which gets its DoT marker there when it is on for
--- nameplates. Colours (linowena): a theme picked for its nameplates is asked for (options.theme); Same as Target and
--- Game Colour keep ours. With its Your Colours on Their Bars it ignores that and paints every plate as the target
--- frame (Game Colour: plain green), so there it gets the plates only with real themes for both.
+-- From its apiVersion 2 its AddBar takes a plate's nameplate token, so each plate goes over with its own and every
+-- enemy's plate gets its DoT marker when that is on for nameplates. Earlier versions take no nameplate token: a bar goes
+-- over with no unit ("none": it follows the bar's own value and colour), or as "target" on your target's plate, which
+-- gets the target's DoT marker there. Colours: a theme picked for its nameplates is asked for
+-- (options.theme); Same as Target and Game Colour keep ours. With its Your Colours on Their Bars before apiVersion 2
+-- it ignores that and paints every plate as the target frame (Game Colour: plain green), so there it gets the plates
+-- only with real themes for both; from 2 it paints a plate in its nameplates' colours, Game Colour being ours.
 -- A plate's size can't be read under addon restrictions, and it reads a bar's size when it is first added: so that
 -- happens before the plate goes on the unit (Prepare), and a size it can't know keeps our own fill.
 --------------------------------------------------
@@ -329,9 +372,25 @@ function Sab.Theme(s, side)
     return Sab.Real(choice) and choice or nil
 end
 
--- with Your Colours on Their Bars: whether what it would paint is what the player picked for plates
+-- whether it takes a plate's nameplate token (its apiVersion 2 on)
+function Sab.TakesTokens()
+    local api = _G.SmoothAnimatedBars
+    local version = type(api) == "table" and api.apiVersion
+    return type(version) == "number" and version >= 2
+end
+
+-- the unit a plate goes over as: its nameplate token where it takes one; before that "target" on your target's enemy
+-- plate with its DoTs on Nameplates on (side and s given), else "none"
+function Sab.Token(p, unit, side, s)
+    if Sab.TakesTokens() and type(unit) == "string" and unit:find("^nameplate%d+$") then return unit end
+    return (side == "enemy" and p.targetShown and s and s.plateDots == true) and "target" or "none"
+end
+
+-- with Your Colours on Their Bars: whether what it would paint is what the player picked for plates (from its
+-- apiVersion 2 it paints a plate in its nameplates' colours)
 function Sab.Painted(s, side)
-    return s.externalColors ~= true or (Sab.Real(Sab.Choice(s, side)) and Sab.Real(Sab.Choice(s, "target")))
+    if s.externalColors ~= true or Sab.TakesTokens() then return true end
+    return Sab.Real(Sab.Choice(s, side)) and Sab.Real(Sab.Choice(s, "target"))
 end
 
 -- "enemy" or "friend" (which of its switches the plate is under), or nil: not wanted
@@ -369,7 +428,7 @@ local function Own(p, on)
     for _, t in ipairs({ p.execTint, p.targetTint, p.highlight, p.execMark }) do t:SetParent(parent) end
 end
 
--- token: "none" or "target". False: declined.
+-- token: the plate's nameplate token, or "none" or "target" (Sab.Token). False: declined.
 local function Add(p, token, theme)
     local api = _G.SmoothAnimatedBars
     local ok, taken = pcall(api.AddBar, p.health, token, "health", { name = "FlareUI", level = Sab.LEVEL, theme = theme })
@@ -390,7 +449,9 @@ function Sab.Prepare(p, unit)
     if not side then return end
     p.root:ClearAllPoints()
     p.root:SetPoint("CENTER", UIParent, "CENTER", 0, 0)
-    if SizeKnown(p) and Add(p, "none", Sab.Theme(Sab.Settings(), side)) then p.sabSize = p.plateW .. "x" .. p.boxH end
+    if SizeKnown(p) and Add(p, Sab.Token(p, unit), Sab.Theme(Sab.Settings(), side)) then
+        p.sabSize = p.plateW .. "x" .. p.boxH
+    end
     p.root:ClearAllPoints()
 end
 
@@ -417,7 +478,7 @@ function Sab.Apply(p)
         return
     end
     local s = Sab.Settings()
-    local token = (p.targetShown and side == "enemy" and s and s.plateDots == true) and "target" or "none"
+    local token = Sab.Token(p, p.unit, side, s)
     local theme = s and Sab.Theme(s, side)
     if p.sab and p.sabUnit == token and p.sabTheme == theme then return end
     Add(p, token, theme)
@@ -434,6 +495,137 @@ function Sab.ApplyAll()
 end
 
 --------------------------------------------------
+-- 3c. HIDE LEVEL BOX (Blizzard's plates)
+-- Quality of Life's Hide Level Box (tweaks.plateLevel, off): only with the Nameplates module off. The box beside Blizzard's plate loses its
+-- alpha (never hidden or moved: Blizzard's layout reads it, and touching more would taint the plate), the
+-- health bar stretches over its room, the crowd control icons follow the bar, and the level goes in front of
+-- the name in the box's colour ("??" for a skull). Blizzard writes the name in CompactUnitFrame_UpdateName; the
+-- hook writes it again from the same GetUnitName call, so the level is never added twice. A secret level skips
+-- the plate. Off again: the box comes back at once, the bar at Blizzard's next layout of the plate.
+--------------------------------------------------
+-- hooked / written: plate unit frames followed / carrying a level; CONTROLS: the icon lists moved by LevelControlAnchors
+NP.LEVEL = { hooked = {}, written = {}, CONTROLS = { "CrowdControlListFrame", "LossOfControlFrame" } }
+
+function NP.LevelMode()
+    if NP.ready and not NP.standDown then return nil end
+    local tw = ns.db and ns.db.profile and ns.db.profile.tweaks
+    local db = DB()
+    if not (tw and tw.enabled and tw.plateLevel) or (db and db.enabled) then return nil end
+    if NP.OtherAddon and NP.OtherAddon() then return nil end
+    return "blizzard"
+end
+
+-- the health bar back to the plate's right edge (NamePlateUnitFrameMixin:UpdateAnchors stops it short of the box)
+function NP.StretchHealth(unitFrame)
+    if not NP.LevelMode() or unitFrame:IsForbidden() then return end
+    local container, cast = unitFrame.HealthBarsContainer, unitFrame.CastBarsContainer
+    if not (container and cast) or container:IsForbidden() then return end
+    local spacing = _G.NamePlateSetupOptions and _G.NamePlateSetupOptions.castBarToHealthBarSpacing or 0
+    pcall(container.SetPoint, container, "BOTTOMRIGHT", cast, "TOPRIGHT", 0, spacing)
+end
+
+-- the crowd control and loss of control icons right after the bar, not past the invisible box
+-- (NamePlateUnitFrameMixin:UpdateControlAnchors)
+function NP.LevelControlAnchors(unitFrame, offset)
+    if not NP.LevelMode() or unitFrame:IsForbidden() then return end
+    local auras, container = unitFrame.AurasFrame, unitFrame.HealthBarsContainer
+    if not (auras and container) or auras:IsForbidden() then return end
+    local spacing = 5 + (type(offset) == "number" and offset or 0)
+    for _, key in ipairs(NP.LEVEL.CONTROLS) do
+        local list = auras[key]
+        if list and not list:IsForbidden() then
+            pcall(list.ClearAllPoints, list)
+            pcall(list.SetPoint, list, "LEFT", container, "RIGHT", spacing, 0)
+        end
+    end
+end
+
+-- the level as Blizzard's box colours it, or nil when it can't be read
+function NP.LevelPrefix(unit)
+    local level = UnitEffectiveLevel(unit)
+    if not canaccessvalue(level) or type(level) ~= "number" then return nil end
+    if level <= 0 then return "|cffff2020??|r" end
+    local color
+    local attackable = UnitCanAttack("player", unit)
+    if canaccessvalue(attackable) and attackable then color = ns.LevelDifficultyColor(unit, level)
+    else color = _G.UNIT_LEVEL_NON_ATTACKABLE end
+    if color and color.r then
+        return ("|cff%02x%02x%02x%d|r"):format(color.r * 255, color.g * 255, color.b * 255, level)
+    end
+    return tostring(level)
+end
+
+function NP.LevelNameText(frame)
+    local showFull = frame.optionTable and frame.optionTable.updateNameUsesGetUnitName and not frame.hideRealmName
+    return GetUnitName(frame.unit, showFull)
+end
+
+-- after Blizzard writes the name: the level in front of it, where the box would show one
+function NP.LevelName(frame)
+    if not frame or frame:IsForbidden() then return end
+    local unit = frame.unit
+    if not (unit and canaccessvalue(unit) and type(unit) == "string" and unit:find("^nameplate")) then return end
+    if frame.UpdateNameOverride then return end   -- (the settings preview and the commentator write their own)
+    local name = frame.name
+    if not name or name:IsForbidden() then return end
+    local box = frame.PlayerLevelDiffFrame
+    local wants = NP.LevelMode() and name:IsShown()
+    if wants and box and box.ShouldDisplay then
+        local ok, show = pcall(box.ShouldDisplay, box, unit)
+        wants = ok and canaccessvalue(show) and show and true or false
+    end
+    local prefix = wants and NP.LevelPrefix(unit)
+    if not prefix then
+        -- switched off (or no level to show): the plain name back where a level was written
+        if NP.LEVEL.written[frame] then
+            NP.LEVEL.written[frame] = nil
+            if name:IsShown() then name:SetText(NP.LevelNameText(frame)) end
+        end
+        return
+    end
+    name:SetFormattedText("%s %s", prefix, NP.LevelNameText(frame))
+    NP.LEVEL.written[frame] = true
+end
+
+function NP.ApplyLevelBoxPlate(plate)
+    local unitFrame = plate and plate.UnitFrame
+    if not unitFrame or unitFrame:IsForbidden() then return end
+    local box = unitFrame.PlayerLevelDiffFrame
+    if not box or box:IsForbidden() then return end
+    local on = NP.LevelMode() ~= nil
+    box:SetAlpha(on and 0 or 1)
+    if on and not NP.LEVEL.hooked[unitFrame] then
+        NP.LEVEL.hooked[unitFrame] = true
+        if type(unitFrame.UpdateAnchors) == "function" then hooksecurefunc(unitFrame, "UpdateAnchors", NP.StretchHealth) end
+        if type(unitFrame.UpdateControlAnchors) == "function" then
+            hooksecurefunc(unitFrame, "UpdateControlAnchors", NP.LevelControlAnchors)
+        end
+    end
+    if on then
+        NP.StretchHealth(unitFrame)
+        NP.LevelControlAnchors(unitFrame, 0)
+    end
+    NP.LevelName(unitFrame)
+end
+
+-- Switched on and off live from the options; never on this session: Blizzard's plates stay untouched
+function NP.ApplyLevelBox()
+    local L = NP.LEVEL
+    local on = NP.LevelMode() ~= nil
+    if not on and not L.events then return end
+    if not L.events then
+        L.events = CreateFrame("Frame")
+        L.events:SetScript("OnEvent", function(_, _, unit)
+            if not canaccessvalue(unit) then return end
+            NP.ApplyLevelBoxPlate(C_NamePlate.GetNamePlateForUnit(unit))
+        end)
+        hooksecurefunc("CompactUnitFrame_UpdateName", NP.LevelName)
+    end
+    if on then L.events:RegisterEvent("NAME_PLATE_UNIT_ADDED") else L.events:UnregisterAllEvents() end
+    for _, plate in ipairs(C_NamePlate.GetNamePlates()) do NP.ApplyLevelBoxPlate(plate) end
+end
+
+--------------------------------------------------
 -- 4. MODULE
 -- Always started (In Combat plates work with the Nameplates module off); it has no switch of its own.
 --------------------------------------------------
@@ -444,6 +636,7 @@ function Extras:ProfileChanged()
     NP.MigrateProfile()
     NP.ApplyCombatShow()
     NP.ApplyCombo()
+    NP.ApplyLevelBox()
 end
 
 function Extras:Init()
@@ -453,6 +646,7 @@ function Extras:Init()
     local frame = CreateFrame("Frame")
     frame:RegisterEvent("PLAYER_REGEN_DISABLED")
     frame:RegisterEvent("PLAYER_REGEN_ENABLED")
+    frame:RegisterEvent("PLAYER_UPDATE_RESTING")   -- Hide Friendly Players in Cities (OnCombat: out of a fight)
     frame:SetScript("OnEvent", OnCombat)
     if ns.db.RegisterCallback then
         for _, event in ipairs({ "OnProfileChanged", "OnProfileCopied", "OnProfileReset" }) do
@@ -461,4 +655,5 @@ function Extras:Init()
     end
     NP.ApplyCombatShow()
     NP.ApplyCombo()
+    NP.ApplyLevelBox()
 end

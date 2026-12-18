@@ -48,7 +48,7 @@ env.GetDifficultyColor = function() return "challenging" end
 env.GetQuestDifficultyColor = function(level) return "level " .. level end
 eq(ns.UnitShownLevel("boss"), -1)
 eq(ns.UnitShownLevel("target"), 42)
--- (11-25) HunterClose: an enemy within about 10 yards, by the items that answer
+-- HunterClose: an enemy within about 10 yards, by the items that answer
 do
     local class, can, item, readable = env.UnitClass, env.UnitCanAttack, env.C_Item, env.canaccessvalue
     local answers, attack, asked = {}, true, 0
@@ -59,8 +59,17 @@ do
     eq(ns.HunterClose("target"), false)
     answers[ns.CLOSE_ITEMS[1]], answers[ns.CLOSE_ITEMS[2]], answers[ns.CLOSE_ITEMS[3]] = "hidden", "error", false
     eq(ns.HunterClose("target"), false)
-    answers[ns.CLOSE_ITEMS[4]] = true
+    answers[ns.CLOSE_ITEMS[3]] = true
     eq(ns.HunterClose("target"), true)
+    answers[ns.CLOSE_ITEMS[3]] = false
+    -- out of a fight the duel distance counts too; never in one
+    local interact, combat, fight = env.CheckInteractDistance, env.InCombatLockdown, false
+    env.CheckInteractDistance = function(_, index) return index == 3 end
+    env.InCombatLockdown = function() return fight end
+    eq(ns.HunterClose("target"), true)
+    fight = true
+    eq(ns.HunterClose("target"), false)
+    env.CheckInteractDistance, env.InCombatLockdown = interact, combat
     asked, attack = 0, false
     eq(ns.HunterClose("target"), false)
     attack = "hidden"
@@ -103,6 +112,27 @@ eq(relayout, 0)
 ui.combat = false
 ui:emit("PLAYER_REGEN_ENABLED")
 eq(relayout, 3)
+-- a /reload fires these several times with nothing changed: one queued pass, and no layout at all
+-- (each one laid out every unit, party and raid frame again)
+relayout = 0
+ns.RelayoutState.key = ns.RelayoutKey()   -- (what PLAYER_LOGIN reads, as the modules start)
+ui:emit("UI_SCALE_CHANGED")
+ui:emit("DISPLAY_SIZE_CHANGED")
+ui:emit("UI_SCALE_CHANGED")
+eq(#ui.timers, 1)
+ui:flushTimers()
+eq(relayout, 0)
+-- the scale really changes: laid out once
+env.PixelUtil = { GetPixelToUIUnitFactor = function() return 1.25 end }
+ui:emit("UI_SCALE_CHANGED")
+ui:emit("UI_SCALE_CHANGED")
+ui:flushTimers()
+eq(relayout, 3)
+-- and again with the same scale: nothing
+ui:emit("UI_SCALE_CHANGED")
+ui:flushTimers()
+eq(relayout, 3)
+env.PixelUtil = { GetPixelToUIUnitFactor = function() return 1.5 end }
 
 local makeFrame = env.CreateFrame
 env.CreateFrame = function(kind, name, parent, template)
@@ -182,7 +212,7 @@ pet.ShowBase, pet.SetShownBase = pet.Show, pet.SetShown
 ns.HideFrameSecurely(pet, true)
 assert(pet:GetParent() == env.FlareUI_HiddenBarParent and not pet:IsVisible())
 pet:ShowBase()
--- (12-01 audit AB-1) Blizzard's own show is left alone: no hide from addon code after it; the hidden parent keeps
+-- Blizzard's own show is left alone: no hide from addon code after it; the hidden parent keeps
 -- the bar out of sight
 assert(pet:IsShown() and not pet:IsVisible(), "parked: Blizzard's show not undone, nothing drawn")
 pet:Show()
@@ -275,6 +305,16 @@ settings[1].set(nil, true)
 assert(settings[1].get() and not settings[2].hidden() and settings[4].hidden())
 settings[1].set(nil, false, true)
 assert(settings[1].get(), "Reset settings keeps the current section open")
+-- search reads each row's own rule, not the section gate; a result opens its section
+do
+    local texture = settings[#settings]
+    assert(texture.name == "Texture" and texture.inSection == "Look" and texture.ownHidden == true)
+    assert(settings[2].inSection == "Look" and settings[2].ownHidden == nil)
+    settings[1].set(nil, false)
+    assert(not settings[1].get() and settings[2].hidden(), "closed")
+    settings[2].openSection()
+    assert(settings[1].get() and not settings[2].hidden(), "a search result opens the row's section")
+end
 
 env.tContains = function(list, value)
     for _, found in ipairs(list) do if found == value then return true end end
@@ -291,6 +331,17 @@ eq(C.Toggle("old", "notcity", spec), "combat,notcity")
 eq(C.Toggle("always", "combat", spec), "combat")
 eq(C.Toggle("combat", "combat", spec), "never")
 eq(C.Toggle("combat,city", "always", spec), "always")
+-- kept ticks with rivals are a radio pair under the divider (Nameplates' Threat Text Left / Right)
+do
+    local side = { exclusive = { "off", "groups", "always" }, tokens = {}, empty = "off",
+        keep = { left = true, right = true }, rivals = { left = "right", right = "left" } }
+    eq(C.Toggle("groups,right", "left", side), "groups,left")
+    eq(C.Toggle("groups,left", "left", side), "groups,left")   -- (clicking the ticked one keeps it)
+    eq(C.Toggle("groups,left", "always", side), "always,left")
+    assert(C.Ticked("off,right", "right", side) and C.Ticked("off,right", "off", side) and not C.Ticked("off,right", "left", side))
+    local rest, kept = C.SplitKeep("always,left", side)
+    assert(rest == "always" and kept[1] == "left" and #kept == 1)
+end
 
 local known, answer, dead = {}, {}, false
 env.UnitExists = function() return true end

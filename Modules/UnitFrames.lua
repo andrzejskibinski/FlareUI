@@ -70,7 +70,7 @@ local OFFLINE_TEXT  = _G.PLAYER_OFFLINE or "Offline"
 local REACTION = {
     [1] = { 0.87, 0.27, 0.27 },  -- hated
     [2] = { 0.87, 0.27, 0.27 },  -- hostile
-    [3] = { 0.87, 0.27, 0.27 },  -- unfriendly
+    [3] = { 0.92, 0.47, 0.18 },  -- unfriendly
     [4] = { 0.93, 0.78, 0.25 },  -- neutral
     [5] = { 0.30, 0.78, 0.30 },  -- friendly
     [6] = { 0.30, 0.78, 0.30 },
@@ -90,9 +90,10 @@ UF.PALETTES = {
     flareui = {
         health = { 0.15, 0.82, 0.15 }, mana = { 0.18, 0.48, 1.00 }, grey = { 0.55, 0.55, 0.55 },
         hostile = { 0.87, 0.27, 0.27 }, neutral = { 0.93, 0.78, 0.25 }, friendly = { 0.30, 0.78, 0.30 },
+        unfriendly = { 0.92, 0.47, 0.18 },   -- orange, as Blizzard's (no colour of its own in the picker)
         cast = { 0.80, 0.60, 0.36 }, castNoInterrupt = { 0.55, 0.55, 0.55 }, castChannel = { 0.30, 0.65, 0.90 },
         playerCast = { 0.36, 0.56, 0.78 }, playerChannel = { 0.50, 0.75, 0.88 },
-        interrupted = { 0.85, 0.12, 0.10 }, latency = { 1, 0.15, 0.1 },
+        interrupted = { 0.85, 0.12, 0.10 }, latency = { 1, 0.15, 0.1 }, kickReady = { 0.30, 0.72, 0.36 },
         heal = { 11/255, 136/255, 105/255 }, absorb = { 0.67, 0.78, 0.92 }, trail = { 1, 0.9, 0.75 },
         -- health bars only, kept apart from these classes' mana and energy bars; names keep the real colours
         classHealth = { SHAMAN = { 0.00, 0.32, 0.62 }, ROGUE = { 0.90, 0.80, 0.25 } },
@@ -100,10 +101,10 @@ UF.PALETTES = {
     -- Blizzard's own colours (the player's cast bar the same as everyone's)
     blizzard = {
         health = { 0, 1, 0 }, mana = { 0, 0, 1 }, grey = { 0.5, 0.5, 0.5 },
-        hostile = { 1, 0, 0 }, neutral = { 1, 1, 0 }, friendly = { 0, 1, 0 },
+        hostile = { 1, 0, 0 }, neutral = { 1, 1, 0 }, friendly = { 0, 1, 0 }, unfriendly = { 1, 0.5, 0 },
         cast = { 1, 0.7, 0 }, castNoInterrupt = { 0.7, 0.7, 0.7 }, castChannel = { 0, 1, 0 },
         playerCast = { 1, 0.7, 0 }, playerChannel = { 0, 1, 0 },
-        interrupted = { 0.85, 0.12, 0.10 }, latency = { 1, 0.15, 0.1 },
+        interrupted = { 0.85, 0.12, 0.10 }, latency = { 1, 0.15, 0.1 }, kickReady = { 0.30, 0.72, 0.36 },
         heal = { 11/255, 136/255, 105/255 }, absorb = { 0.67, 0.78, 0.92 }, trail = { 1, 0.9, 0.75 },
         texture = "Interface\\AddOns\\FlareUI\\Media\\Bars\\FlareUI-Flat-Bright",
     },
@@ -170,7 +171,7 @@ function UF.ApplyPalette()
     set(ns.MANA_BLUE, C("mana"))
     set(GREY, C("grey"))
     for reaction = 1, 8 do
-        set(REACTION[reaction], reaction <= 3 and C("hostile") or reaction == 4 and C("neutral") or C("friendly"))
+        set(REACTION[reaction], reaction <= 2 and C("hostile") or reaction == 3 and C("unfriendly") or reaction == 4 and C("neutral") or C("friendly"))
     end
     set(CAST_COLOR, C("cast"))
     set(CAST_NOINTERRUPT, C("castNoInterrupt"))
@@ -179,6 +180,7 @@ function UF.ApplyPalette()
     set(PLAYER_CAST_CHANNEL, C("playerChannel"))
     set(UF.INTERRUPT_COLOR, C("interrupted"))
     set(UF.LAG_COLOR, C("latency"))
+    if UF.KICK then set(UF.KICK.READY, C("kickReady")) end   -- (KICK is made further down)
     set(UF.HEAL_COLOR, C("heal"))
     set(UF.ABSORB_COLOR, C("absorb"))
     set(UF.TRAIL_COLOR, C("trail"))   -- (its see-through alpha stays)
@@ -301,6 +303,9 @@ local CAST_EVENTS = {
     "UNIT_SPELLCAST_DELAYED", "UNIT_SPELLCAST_CHANNEL_START", "UNIT_SPELLCAST_CHANNEL_UPDATE",
     "UNIT_SPELLCAST_CHANNEL_STOP", "UNIT_SPELLCAST_INTERRUPTIBLE", "UNIT_SPELLCAST_NOT_INTERRUPTIBLE",
 }
+-- the same as a set, so the event handler finds a cast event without a pattern match
+UF.CAST_EVENT = {}
+for _, event in ipairs(CAST_EVENTS) do UF.CAST_EVENT[event] = true end
 
 -- Health Text and Power Text modes: the party, raid and boss tiles' dropdowns (UF.Kit), and the old
 -- unit frame choices BarText.lua converts. "Value" is the current amount, "Max" the maximum.
@@ -799,7 +804,7 @@ local function ApplyBorderStyle(border, edgeFile, height)
     border:ClearAllPoints()
     border:SetPoint("TOPLEFT", rel, "TOPLEFT", d, -d)
     border:SetPoint("BOTTOMRIGHT", rel, "BOTTOMRIGHT", -d, d)
-    border:SetBackdrop({ edgeFile = edgeFile, edgeSize = edge })
+    border:SetBackdrop(ns.EdgeBackdropOf(edgeFile, edge))   -- (the same look: no rebuild)
     ResetBorderTint(border)
 end
 
@@ -856,7 +861,7 @@ end
 -- Which buffs a frame leaves out, by their full duration: one choice, as Blizzard's filter for a longest
 -- duration always leaves out the permanent ones too
 function UF.HideBuffsSetting(default, get, set)
-    return { name = L["Hide Buffs"], kind = LEM.SettingType.Dropdown, default = default,
+    return { name = L["Filter Buffs"], kind = LEM.SettingType.Dropdown, default = default,
         values = {
             { text = L["Off"], value = "OFF", isRadio = true },
             { text = L["Permanent"], value = "PERMANENT", isRadio = true },
@@ -867,6 +872,13 @@ function UF.HideBuffsSetting(default, get, set)
         },
         get = get, set = set,
         desc = L["Leaves long buffs off this frame:\n* Permanent: buffs with no duration\n* Longer Than: buffs whose full duration is longer, and permanent ones"] }
+end
+-- Hide Debuffs: the same choices for debuffs, always right below Hide Buffs
+function UF.HideDebuffsSetting(default, get, set)
+    local row = UF.HideBuffsSetting(default, get, set)
+    row.name = L["Filter Debuffs"]
+    row.desc = L["Leaves long debuffs off this frame:\n* Permanent: debuffs with no duration\n* Longer Than: debuffs whose full duration is longer, and permanent ones"]
+    return row
 end
 
 -- Right below Absorb Texture
@@ -950,16 +962,22 @@ end
 local hiddenParent = CreateFrame("Frame", nil, UIParent)
 hiddenParent:Hide()
 
+-- a Blizzard unit frame and its bars stop taking events
+UF.BLIZZ_CHILDREN = { "healthbar", "manabar", "spellbar", "castBar", "totFrame", "petFrame", "powerBarAlt" }
+function UF.SilenceBlizzard(frame)
+    pcall(frame.UnregisterAllEvents, frame)
+    for _, key in ipairs(UF.BLIZZ_CHILDREN) do
+        local child = frame[key]
+        if child and child.UnregisterAllEvents then pcall(child.UnregisterAllEvents, child) end
+    end
+end
+
 -- Parks a Blizzard unit frame (an Edit Mode system) where it can never come back
 local function HardHide(name)
     local frame = _G[name]
     if not frame or frame.FlareUI_Hidden then return end
     frame.FlareUI_Hidden = true
-    pcall(frame.UnregisterAllEvents, frame)
-    for _, key in ipairs({ "healthbar", "manabar", "spellbar", "castBar", "totFrame", "petFrame", "powerBarAlt" }) do
-        local child = frame[key]
-        if child and child.UnregisterAllEvents then pcall(child.UnregisterAllEvents, child) end
-    end
+    UF.SilenceBlizzard(frame)
     local function Park()
         pcall(ns.RawHide, frame)
         pcall(frame.SetParent, frame, hiddenParent)
@@ -1076,11 +1094,7 @@ local function KeepAsMenuOwner(name, over)
         return
     end
     frame.FlareUI_Hidden = true
-    pcall(frame.UnregisterAllEvents, frame)
-    for _, key in ipairs({ "healthbar", "manabar", "spellbar", "castBar", "totFrame", "petFrame", "powerBarAlt" }) do
-        local child = frame[key]
-        if child and child.UnregisterAllEvents then pcall(child.UnregisterAllEvents, child) end
-    end
+    UF.SilenceBlizzard(frame)
     frame:SetAlpha(0)
     local function Deafen(f)
         if f.IsMouseEnabled and f:IsMouseEnabled() then f:EnableMouse(false) end
@@ -1100,9 +1114,9 @@ local function KeepAsMenuOwner(name, over)
     end
     Pin()
     hooksecurefunc(frame, "SetPoint", Pin)
-    -- (12-01 audit UF-3) shown and hidden with the target by the game's own secure unit watch, not by Show calls
-    -- from addon code (a Hide hook re-showed it): a reference found those tainted the controller, and a frame
-    -- shown with no target blocked camera drags where it sat. The target menu only exists with a target anyway.
+    -- shown and hidden with the target by the game's own secure unit watch, not by Show calls from addon
+    -- code: those taint the controller, and a frame shown with no target blocks camera drags where it
+    -- sits. The target menu only exists with a target anyway.
     if RegisterUnitWatch then RegisterUnitWatch(frame) else frame:Show() end
 end
 UF.KeepAsMenuOwner = KeepAsMenuOwner   -- (tests)
@@ -1242,6 +1256,16 @@ function UF.ValuesOnHoverSetting(get, set)
         get = function() return get() and true or false end, set = set }
 end
 
+-- Two-Line Text (off): the name on a top line, the numbers under it (BarText.lua BT.TwoLines).
+-- hidden: Forever Style's plate (and the party's Raid Style), which place the name themselves
+function UF.TwoLineSetting(get, set, hidden)
+    local LEM = LibStub("FlareEditMode")
+    return { name = L["Two-Line Text"], kind = LEM.SettingType.Checkbox, default = false,
+        desc = L["Puts the name on top and the numbers under it, inside the health bar. Raise Height if it stays on one line."]
+            .. " " .. L["With it on, the name can share a slot with numbers, so both lines can be centred."],
+        get = function() return get() and true or false end, set = set, hidden = hidden }
+end
+
 UF.SLOT_KEYS = { health = "HealthText", power = "PowerText", mana = "ShiftManaText" }
 -- the slots' font strings per bar, kept on the frame (read on every health and power tick)
 UF.SLOT_FIELDS = {
@@ -1370,24 +1394,34 @@ function UF.PlaceSlots(f, bar, barFrame, mirror, plate, pad, levelInRow)
         local inset = TEXT_INSET + ((not plate and at == side.left) and (pad or 0) or 0)
         return (at == "LEFT" and inset) or (at == "RIGHT" and -inset) or 0
     end
+    -- the name: in the first slot holding a name pick, alone there (health bar, off the plate)
+    local udb = GetUnitDb(f.fuiUnit)
+    local nameSlot
+    if bar == "health" and not plate then
+        for _, slot in ipairs(BT.SLOTS) do
+            if BT.NameOf(slots[slot]) then nameSlot = slot break end
+        end
+    end
+    -- Two-Line Text: the name on a top line, the numbers under it (BT.TwoLines; nil = one line)
+    local nameY, numberY = BT.TwoLines(udb and udb.twoLineText, barFrame, f.Name, slots, texts, nameSlot)
+    if bar == "health" then f.btTwoLines = nameY and true or nil end
+    -- on one line, numbers sharing the name's slot move off it
+    if not nameY then BT.Unshare(slots, nameSlot) end
     for _, slot in ipairs(BT.SLOTS) do
         local fs, at = texts[slot], side[slot]
         fs:ClearAllPoints()
         fs:SetJustifyH(at)
         fs:SetWordWrap(false)
-        fs:SetPoint(at, barFrame, at, Inset(at), 0)
+        -- (every slot's numbers on the bottom line, the name's own slot too: the name is f.Name)
+        fs:SetPoint(at, barFrame, at, Inset(at), numberY or 0)
     end
     if bar ~= "health" then return end
     f.btPrefixSlot, f.btNameNextTo = nil, nil
     if plate then return end
+    nameY = nameY or 0
 
-    -- the name: in the first slot holding a name pick, alone there. Show Level puts the level before
-    -- it (Addon Style); a mirrored frame keeps it after the name, at the bar's end
-    local udb = GetUnitDb(f.fuiUnit)
-    local nameSlot
-    for _, slot in ipairs(BT.SLOTS) do
-        if BT.NameOf(slots[slot]) then nameSlot = slot break end
-    end
+    -- Show Level puts the level before the name (Addon Style); a mirrored frame keeps it after the
+    -- name, at the bar's end
     -- (off the plate the name slot alone decides; Show Name is the plate's name box)
     local showName = true
     local lead = levelInRow and f.Level or nil
@@ -1401,15 +1435,16 @@ function UF.PlaceSlots(f, bar, barFrame, mirror, plate, pad, levelInRow)
     -- the next text across the bar, which the name stops short of
     local other = nameSlot == "left" and "right" or "left"
     -- (with no numbers across, the other side's text: empty, or Dead / Offline there: BT.StatusSlot)
-    local nextTo = (nameSlot ~= "middle") and ((BT.HasNumbers(slots.middle) and texts.middle)
+    -- (on two lines the name has the whole top line)
+    local nextTo = (nameSlot ~= "middle" and not f.btTwoLines) and ((BT.HasNumbers(slots.middle) and texts.middle)
         or texts[other]) or nil
     piece:SetJustifyH(at == "RIGHT" and "RIGHT" or (at == "CENTER" and "CENTER" or "LEFT"))
     if at == "LEFT" then
         if lead and not after then
-            lead:SetPoint("LEFT", barFrame, "LEFT", Inset("LEFT"), 0)
+            lead:SetPoint("LEFT", barFrame, "LEFT", Inset("LEFT"), nameY)
             piece:SetPoint("LEFT", lead, "RIGHT", 3, 0)
         else
-            piece:SetPoint("LEFT", barFrame, "LEFT", Inset("LEFT"), 0)
+            piece:SetPoint("LEFT", barFrame, "LEFT", Inset("LEFT"), nameY)
             if lead then lead:SetPoint("LEFT", piece, "RIGHT", 3, 0) end
         end
         if piece == f.Name and not (lead and after) then
@@ -1417,15 +1452,15 @@ function UF.PlaceSlots(f, bar, barFrame, mirror, plate, pad, levelInRow)
                 f.Name:SetPoint("RIGHT", nextTo, "LEFT", -4, 0)
                 f.btNameNextTo = nextTo
             else
-                f.Name:SetPoint("RIGHT", barFrame, "RIGHT", -TEXT_INSET, 0)
+                f.Name:SetPoint("RIGHT", barFrame, "RIGHT", -TEXT_INSET, nameY)
             end
         end
     elseif at == "RIGHT" then
         if lead and after then
-            lead:SetPoint("RIGHT", barFrame, "RIGHT", Inset("RIGHT"), 0)
+            lead:SetPoint("RIGHT", barFrame, "RIGHT", Inset("RIGHT"), nameY)
             piece:SetPoint("RIGHT", lead, "LEFT", -3, 0)
         else
-            piece:SetPoint("RIGHT", barFrame, "RIGHT", Inset("RIGHT"), 0)
+            piece:SetPoint("RIGHT", barFrame, "RIGHT", Inset("RIGHT"), nameY)
             if lead then lead:SetPoint("RIGHT", piece, "LEFT", -3, 0) end
         end
         if piece == f.Name and not (lead and not after) then
@@ -1433,11 +1468,11 @@ function UF.PlaceSlots(f, bar, barFrame, mirror, plate, pad, levelInRow)
                 f.Name:SetPoint("LEFT", nextTo, "RIGHT", 4, 0)
                 f.btNameNextTo = nextTo
             else
-                f.Name:SetPoint("LEFT", barFrame, "LEFT", TEXT_INSET, 0)
+                f.Name:SetPoint("LEFT", barFrame, "LEFT", TEXT_INSET, nameY)
             end
         end
     else
-        piece:SetPoint("CENTER", barFrame, "CENTER", 0, 0)
+        piece:SetPoint("CENTER", barFrame, "CENTER", 0, nameY)
         if lead then
             if after then lead:SetPoint("LEFT", piece, "RIGHT", 3, 0) else lead:SetPoint("RIGHT", piece, "LEFT", -3, 0) end
         end
@@ -1494,13 +1529,17 @@ local function UpdateHealth(f, glide)
         UF.BarLookUpdate(bar, nil, false, false)
         -- (Health Colour: the sample's colour at the sample's health)
         if UnitExists(unit) and not f.fuiSample then
-            bar:SetStatusBarColor(UF.SampleHealthColor(udb, health, GetHealthColor(unit, ns.ClassColorsOn(udb))))
+            local classOn = ns.ClassColorsOn(udb)
+            local r, g, b = GetHealthColor(unit, classOn)
+            bar:SetStatusBarColor(UF.SampleHealthColor(udb, health, r, g, b, classOn and Readable(UnitIsPlayer(unit))))
         elseif unit == "pet" then
             local c = REACTION[5]
             bar:SetStatusBarColor(UF.SampleHealthColor(udb, health, c[1], c[2], c[3]))
         else
             -- no unit: yours, so Class Colours shows here too
-            bar:SetStatusBarColor(UF.SampleHealthColor(udb, health, GetHealthColor("player", ns.ClassColorsOn(udb))))
+            local classOn = ns.ClassColorsOn(udb)
+            local r, g, b = GetHealthColor("player", classOn)
+            bar:SetStatusBarColor(UF.SampleHealthColor(udb, health, r, g, b, classOn))
         end
         UF.FillSlots(f, "health", UF.SampleSource(health, 24000))
         return
@@ -1550,6 +1589,8 @@ local function UpdatePower(f, glide)
     local udb = GetUnitDb(unit)
     local bar = f.Power
     local powerType, powerToken = UnitPowerType(unit)
+    -- (what a power tick reuses: UF.UpdatePowerValue)
+    f.powerTypeShown, f.powerUnit = canaccessvalue(powerType) and powerType or nil, unit
     bar:SetMinMaxValues(0, UnitPowerMax(unit, powerType))
     ns.SetBarValue(bar, UnitPower(unit, powerType), glide and udb and udb.smoothBars and not UNITS[unit].poll)
     -- the colour only follows the power type (readable) and the palette: a power tick keeps it. An
@@ -1563,10 +1604,25 @@ local function UpdatePower(f, glide)
     if f.ShiftMana then UF.UpdateShiftMana(f) end
     -- Bar Text: the power bar's slots
     if udb and UnitIsConnected(unit) and not UF.IsDead(unit) then
+        f.powerTextLive = true
         UF.FillSlots(f, "power", UF.PowerSource(unit, powerType, UF.TextSlots(f, "power")))
     else
+        f.powerTextLive = false
         UF.FillSlots(f, "power")
     end
+end
+
+-- A power tick (12-16, performance audit F2): only the value and its text move, as the party and raid tiles do. The
+-- type, maximum and colour follow UNIT_DISPLAYPOWER / UNIT_MAXPOWER, a new unit and every full redraw (UpdatePower);
+-- death and a lost connection come with their own events, which redraw in full.
+function UF.UpdatePowerValue(f)
+    local unit, powerType = f.fuiUnit, f.powerTypeShown
+    if not powerType or f.powerUnit ~= unit then UpdatePower(f, true) return end
+    local udb = GetUnitDb(unit)
+    ns.SetBarValue(f.Power, UnitPower(unit, powerType), udb and udb.smoothBars and not UNITS[unit].poll)
+    if f.ManaCost then f.ManaCost:Refresh(powerType) end
+    if f.ShiftMana then UF.UpdateShiftMana(f) end
+    if f.powerTextLive then UF.FillSlots(f, "power", UF.PowerSource(unit, powerType, UF.TextSlots(f, "power"))) end
 end
 
 -- GetRaidTargetIndex can be secret. A secret is never nil, so it still means a marker is set, and
@@ -1634,8 +1690,39 @@ function KICK.IsReady()
     return any
 end
 
--- the cast bar colour for an interruptible cast, or nil to keep the normal one
+-- Kick Ready: each frame's own, in its Edit Mode Cast Bar section (target, focus, boss, flag carriers), None until picked. The cast bar carries its frame's pick (style.kick, LayoutCastBar).
+-- part: "colour" or "mark"
+function KICK.Shows(cast, part)
+    local kick = cast and cast.fuiKick
+    return kick and kick[part] or false
+end
+-- a frame's saved Kick Ready parts, for its cast style
+function UF.KickParts(db)
+    if not (db and (db.kickReady or db.kickMark)) then return nil end
+    return { colour = db.kickReady == true, mark = db.kickMark == true }
+end
+-- the Cast Bar section's Kick Ready dropdown: read(key) a saved value, write(layoutName, key, value)
+-- (the nameplates' Kick Ready: same name, choices and description)
+UF.KICK_PARTS = { { "kickReady", "Colour" }, { "kickMark", "Mark" } }
+function UF.KickReadySetting(read, write, hidden)
+    local values = {}
+    for _, part in ipairs(UF.KICK_PARTS) do values[#values + 1] = { text = L[part[2]], value = part[1] } end
+    return { name = L["Kick Ready"], kind = LEM.SettingType.Dropdown, multiple = true, values = values, hidden = hidden,
+        desc = L["How a cast you can interrupt shows your interrupt:\n* Colour: the bar turns the Kick Ready colour while your interrupt is ready\n* Mark: while it cools down, a mark shows where on the cast it will be ready"],
+        get = function()
+            local list = {}
+            for _, part in ipairs(UF.KICK_PARTS) do if read(part[1]) == true then list[#list + 1] = part[1] end end
+            return list
+        end,
+        set = function(layoutName, value, fromReset)
+            for _, part in ipairs(UF.KICK_PARTS) do
+                if fromReset then write(layoutName, part[1], false)
+                elseif part[1] == value then write(layoutName, part[1], read(part[1]) ~= true) end
+            end
+        end }
+end
 function KICK.Color(cast)
+    if not KICK.Shows(cast, "colour") then return end
     if cast.standalone or cast.unit == "player" or not KICK.IsReady() then return end
     local canAttack = UnitCanAttack("player", cast.unit)
     if not canaccessvalue(canAttack) or not canAttack then return end
@@ -1646,10 +1733,18 @@ local timerFormatter
 local function GetTimerFormatter()
     if timerFormatter ~= nil then return timerFormatter or nil end
     timerFormatter = false
-    -- one decimal
+    -- one decimal; from a minute up minutes and seconds, "80:00" (a craft batch's whole timer would
+    -- read "4800.0"). The m:ss rule: step and rounding on the breakpoint, the components only divide.
     local ok, fmt = pcall(C_StringUtil.CreateNumericRuleFormatter)
-    if ok and fmt and pcall(fmt.SetBreakpoints, fmt, { { threshold = 0, format = "%.1f" } }) then
-        timerFormatter = fmt
+    if ok and fmt then
+        local seconds = { threshold = 0, format = "%.1f" }
+        local minutes = { threshold = 60, format = "%d:%02d", step = 1,
+            rounding = Enum.NumericRuleFormatRounding and Enum.NumericRuleFormatRounding.Down or 2,
+            components = { { div = 60 }, { mod = 60 } } }
+        if pcall(fmt.SetBreakpoints, fmt, { seconds, minutes })
+            or pcall(fmt.SetBreakpoints, fmt, { seconds }) then
+            timerFormatter = fmt
+        end
     end
     -- fallback: whole seconds
     if not timerFormatter then
@@ -1660,9 +1755,9 @@ local function GetTimerFormatter()
 end
 
 -- The FlareUI Player Cast Bar's Width is what its border wraps, icon included, as the Resource Bars'
--- Width: the same value gives the same box. It used to leave the icon out: every bar is turned round
--- once so its box stays as it was (By Nico-Mayer, PR #197). The default is the old 250 and a 25 px icon:
--- a bar left on it keeps the new default, any other gets the width it had.
+-- Width: the same value gives the same box. Saves from before the icon counted are turned round once
+-- so their box stays as it was. The default before was 250 and a 25 px icon: a bar left on it keeps
+-- the new default, any other gets the width it had.
 UF.CAST_WIDTH, UF.CAST_WIDTH_OLD = 275, 250
 function UF.CastWidthWithIcon(udb)
     if rawget(udb, "widthWithIcon") then return end
@@ -1708,6 +1803,7 @@ local function GetCastStyle(udb, standalone, plate)
         bgOpacity = udb.castBgOpacity or (plate and UF.BAR_BG_OPACITY) or udb.bgOpacity,
         glow = ns.CastGlowOn(udb.castGlow),   -- Edge Glow (Core.lua ns.CastGlowOn)
         center = udb.castCenter,              -- Center Spell Name
+        kick = UF.KickParts(udb),             -- Kick Ready (target and focus)
     }
 end
 
@@ -1832,6 +1928,9 @@ local function LayoutCastBar(cast, style, anchor, mode, leftExtra, rightExtra)
     local iconGap = CAST_ICON_GAP   -- (the divider sits on the join itself: no hole between)
     local iconOffset = style.icon and (height + iconGap) or 0
 
+    -- (Kick Ready just picked: the interrupts' state read now, as the cooldown events skipped it while off)
+    if style.kick and not cast.fuiKick and next(KICK.known) then KICK.Refresh(false) end
+    cast.fuiKick = style.kick
     cast:SetStatusBarTexture(texture)
     cast.bg:SetTexture(texture)
     UF.SetBarBackground(cast, style.bgOpacity)
@@ -2071,6 +2170,7 @@ function UF.FlashInterrupted(cast, by, failed)
         UF.SetInterruptText(cast.Text, by)
     end
     cast.flashing = true
+    if cast.standalone then UF.ShakeCast(cast) end
     if cast.flashTimer then cast.flashTimer:Cancel() end
     cast.flashTimer = C_Timer.NewTimer(UF.INTERRUPT_HOLD, function()
         cast.flashTimer = nil
@@ -2079,17 +2179,48 @@ function UF.FlashInterrupted(cast, by, failed)
     end)
 end
 
+-- Your own cast bar shakes when its cast is interrupted or fails, as Blizzard's player cast bar does
+-- (CastingBarMixin:PlayInterruptAnims, its InterruptShakeAnim): only while the game's UI Shake
+-- (Accessibility, ShakeStrengthUI) is above 0. Only the standalone Player Cast Bar, as Blizzard's:
+-- not the bar on the player frame, a target's or a plate's.
+-- Blizzard's steps: a 0.1 s pause, then four jumps 0.05 s apart that end where they started. Three
+-- times Blizzard's 1-2 px, which is too subtle on FlareUI's bar.
+UF.SHAKE_STEPS = { { -3, 3 }, { 3, -6 }, { 3, 6 }, { -3, -3 } }
+function UF.ShakeCast(cast)
+    local strength = tonumber(GetCVar and GetCVar("ShakeStrengthUI"))
+    if not (strength and strength > 0) or not cast.CreateAnimationGroup then return end
+    local anim = cast.fuiShake
+    if not anim then
+        anim = cast:CreateAnimationGroup()
+        local wait = anim:CreateAnimation("Translation")
+        wait:SetOrder(1)
+        wait:SetDuration(0.1)
+        wait:SetOffset(0, 0)
+        for i, step in ipairs(UF.SHAKE_STEPS) do
+            local jump = anim:CreateAnimation("Translation")
+            jump:SetOrder(i + 1)
+            jump:SetDuration(0)
+            jump:SetStartDelay(0.05)
+            jump:SetOffset(step[1], step[2])
+        end
+        cast.fuiShake = anim
+    end
+    anim:Stop()
+    anim:Play()
+end
+
 -- The cast bar's extras: on your own bar the latency zone and the pushback, on an enemy's the kick tick
 function UF.HideCastExtras(cast)
     if cast.LagZone then cast.LagZone:Hide() end
     if cast.Delay then cast.Delay:Hide() end
     if cast.KickHost then cast.KickHost:Hide() end
+    for _, tick in ipairs(cast.Ticks or {}) do tick:Hide() end
     if UF.HideCraftTotal then UF.HideCraftTotal(cast) end
 end
 
--- CRAFT BATCH (minnona; the player cast bar's Show > Craft Batch, off): crafting several of
--- one thing ("Create 5") runs one bar over the whole batch, as ElvUI's oUF merges them (MIT; the idea, not
--- its code). The timer counts down the whole batch, and "(2/5)" after it says how many are made. The
+-- CRAFT BATCH (the player cast bar's Show > Craft Batch, off): crafting several of
+-- one thing ("Create 5") runs one bar over the whole batch.
+-- The timer counts down the whole batch, and "(2/5)" after it says how many are made. The
 -- game says how many crafts follow this one (C_TradeSkillUI.GetRemainingRecasts, as Blizzard's Create
 -- box refills from it); each takes the first one's time. Between two crafts the bar stays; a batch that
 -- stops (moved, cancelled) ends it.
@@ -2179,7 +2310,7 @@ function UF.ShowCraftCount(cast, b)
     UF.CraftText(cast):SetText(("(%d/%d)"):format(b.done, b.total))
 end
 
--- BATCH TIME LEFT (Craft Batch off; lusupls, as 7.1.1's Craft Batch Time did): each craft keeps its own
+-- BATCH TIME LEFT (Craft Batch off): each craft keeps its own
 -- bar and timer, followed by the whole batch's time left, "6.1 (0:38)". Each craft takes this one's time.
 function UF.ShowCraftTimeLeft(cast, isTradeskill, startMs, endMs)
     local remaining = 0
@@ -2382,6 +2513,86 @@ function UF.UpdatePlayerCastExtras(cast, event, channeling, castBarID, startMs, 
     else
         text:Hide()
     end
+    -- Channel Ticks (the separate Player Cast Bar's switch, off by default)
+    UF.PlaceChannelTicks(cast, cast.standalone and channeling and pc and pc.channelTicks, spellID, startMs, endMs)
+end
+
+-- Channel Ticks: classic channels and how often each ticks, by name so every rank matches. Only
+-- these: a wrong guess would be worse than none.
+UF.CHANNEL_TICK_IDS = {
+    [5143] = 1,   -- Arcane Missiles
+    [10] = 1,     -- Blizzard
+    [689] = 1,    -- Drain Life
+    [5138] = 1,   -- Drain Mana
+    [1120] = 3,   -- Drain Soul
+    [755] = 1,    -- Health Funnel
+    [1949] = 1,   -- Hellfire
+    [5740] = 2,   -- Rain of Fire
+    [15407] = 1,  -- Mind Flay
+    [16914] = 1,  -- Hurricane
+    [740] = 2,    -- Tranquility
+    [1510] = 1,   -- Volley
+}
+function UF.ChannelTickInterval(spellID)
+    if not UF.channelTickNames then
+        UF.channelTickNames = {}
+        for id, interval in pairs(UF.CHANNEL_TICK_IDS) do
+            local name = C_Spell.GetSpellName(id)
+            if name then UF.channelTickNames[name] = interval end
+        end
+    end
+    local name = canaccessvalue(spellID) and spellID and C_Spell.GetSpellName(spellID)
+    return canaccessvalue(name) and name and UF.channelTickNames[name] or nil
+end
+
+-- A mark in Forever's bronze: a line with a dark shade beside it, so it reads as engraved in the bar
+UF.TICK_COLOR, UF.TICK_SHADE = { 0.58, 0.43, 0.24 }, { 0.12, 0.08, 0.04 }
+function UF.BronzeLine(cast)
+    local line = CreateFrame("Frame", nil, cast)
+    line:SetFrameLevel(cast:GetFrameLevel() + 1)
+    line:SetWidth(3)
+    local b, d = UF.TICK_COLOR, UF.TICK_SHADE
+    local bronze = line:CreateTexture(nil, "OVERLAY", nil, 1)
+    bronze:SetColorTexture(b[1], b[2], b[3], 0.85)
+    bronze:SetPoint("TOPLEFT")
+    bronze:SetPoint("BOTTOMLEFT")
+    bronze:SetWidth(2)
+    local shade = line:CreateTexture(nil, "OVERLAY", nil, 0)
+    shade:SetColorTexture(d[1], d[2], d[3], 0.6)
+    shade:SetPoint("TOPLEFT", bronze, "TOPRIGHT")
+    shade:SetPoint("BOTTOMLEFT", bronze, "BOTTOMRIGHT")
+    shade:SetWidth(1)
+    line:Hide()
+    return line
+end
+
+-- A line where each tick lands. A channel's bar empties toward the left, so a tick at time t sits at
+-- (end - t) of the bar; a channel cut short keeps its ticks where they land.
+function UF.PlaceChannelTicks(cast, show, spellID, startMs, endMs)
+    local ticks = cast.Ticks
+    local interval = show and UF.ChannelTickInterval(spellID)
+    if not interval and not ticks then return end
+    ticks = ticks or {}
+    cast.Ticks = ticks
+    local width, total, n = cast:GetWidth(), endMs - startMs, 0
+    if interval and width and width > 0 then
+        local step = interval * 1000
+        local t = startMs + step
+        while t < endMs - 50 do
+            n = n + 1
+            local tick = ticks[n]
+            if not tick then
+                tick = UF.BronzeLine(cast)
+                ticks[n] = tick
+            end
+            tick:ClearAllPoints()
+            tick:SetPoint("TOP", cast, "TOPLEFT", width * (endMs - t) / total, 0)
+            tick:SetPoint("BOTTOM", cast, "BOTTOMLEFT", width * (endMs - t) / total, 0)
+            tick:Show()
+            t = t + step
+        end
+    end
+    for i = n + 1, #ticks do ticks[i]:Hide() end
 end
 
 -- Kick tick: where on an enemy's cast your interrupt comes off cooldown. Two hidden bars on the
@@ -2409,6 +2620,10 @@ end
 
 function UF.UpdateKickTick(cast, channeling, duration, notInterruptible)
     local host = cast.KickHost
+    if not KICK.Shows(cast, "mark") then
+        if host then host:Hide() end
+        return
+    end
     local spellID = KICK.Active()
     local canAttack = not cast.standalone and cast.unit ~= "player" and spellID and UnitCanAttack("player", cast.unit)
     local cd = canaccessvalue(canAttack) and canAttack and canaccessvalue(duration) and duration
@@ -2676,6 +2891,13 @@ function KICK.Timer(spellID)
     return timer
 end
 
+-- Whether any cast bar or nameplate type shows Kick Ready (12-16: the gate read castBars[1], which always exists, so
+-- every cooldown event read the interrupts' cooldowns with Kick Ready None everywhere, the default)
+function KICK.Wanted()
+    for _, cast in ipairs(castBars) do if cast.fuiKick then return true end end
+    return UF.kickPlates and UF.kickPlates() or false
+end
+
 -- isOnGCD is only trustworthy on SPELL_UPDATE_COOLDOWN: the global cooldown counts as ready
 function KICK.Refresh(cooldownEvent)
     local before = KICK.IsReady()
@@ -2720,9 +2942,18 @@ KICK.events:RegisterEvent("SPELLS_CHANGED")
 KICK.events:RegisterEvent("SPELL_UPDATE_COOLDOWN")
 KICK.events:SetScript("OnEvent", function(_, event)
     if event == "SPELL_UPDATE_COOLDOWN" then
-        if (castBars[1] or UF.onKickChanged) and next(KICK.known) then KICK.Refresh(true) end
+        -- (a Kick Ready picked later reads them at once: LayoutCastBar, NP:Refresh)
+        if next(KICK.known) and KICK.Wanted() then KICK.Refresh(true) end
     elseif event == "UPDATE_SHAPESHIFT_FORM" or event == "UNIT_INVENTORY_CHANGED" then
         KICK.UpdateBars()
+    elseif event == "SPELLS_CHANGED" then
+        -- a level-up fires it many times in a row: one read of the book for the lot
+        if KICK.learnQueued then return end
+        KICK.learnQueued = true
+        C_Timer.After(0.2, function()
+            KICK.learnQueued = nil
+            KICK.Learn()
+        end)
     else
         KICK.Learn()
     end
@@ -2737,7 +2968,7 @@ local UpdateIndicators, UpdateHealPrediction, UpdateThreat   -- defined in 9
 local function PortraitFacesRight(unit)
     local isPlayer = UnitIsPlayer(unit)
     if not canaccessvalue(isPlayer) or isPlayer then return true end
-    local reaction = UnitReaction("player", unit)
+    local reaction = UnitReaction(unit, "player")
     if not canaccessvalue(reaction) or not reaction then return true end
     return reaction >= 5
 end
@@ -2767,7 +2998,8 @@ local function UpdatePortrait(f)
     else
         SetPortraitTexture(tex, unit, true)
         local udb = GetUnitDb(f.fuiUnit)
-        local flip = udb and UF.LayoutMirrored(f) and PortraitFacesRight(unit) or false
+        -- (Mirror Portrait off: as the game draws it)
+        local flip = udb and udb.mirrorPortrait ~= false and UF.LayoutMirrored(f) and PortraitFacesRight(unit) or false
         if flip then
             tex:SetTexCoord(1, 0, 0, 1)
             portrait.flipUntil = GetTime() + 1
@@ -2830,6 +3062,66 @@ local function UpdateAll(f)
 end
 
 -- the most frequent events first
+-- DRAWN ONCE A FRAME (12-16, performance audit F2-F4). A unit's health, heal and absorb events come in bursts: each
+-- drew the bar and its overlays again. They mark the frame, and one driver draws each marked frame once, in the same
+-- frame (OnUpdate runs after the events). A hidden frame (Hide Player Frame in a group, a hidden pet frame) draws none
+-- of them: it is drawn in full as it shows. The party and raid tiles already work this way (PartyFrames.lua).
+UF.HOT_EVENTS = { UNIT_HEALTH = "health", UNIT_MAXHEALTH = "maxhealth", UNIT_POWER_FREQUENT = "power",
+    UNIT_POWER_UPDATE = "power", UNIT_HEAL_PREDICTION = "pred", UNIT_ABSORB_AMOUNT_CHANGED = "pred" }
+UF.pending = {}
+UF.pendDriver = CreateFrame("Frame")
+UF.pendDriver:Hide()
+function UF.MarkPending(f, part)
+    -- (the overlays clamp to the health missing: redrawn with the health while a heal or shield is there, F1)
+    if part == "health" then
+        f.pendHealth = true
+        if f.predArmed ~= false then f.pendPred = true end
+    elseif part == "maxhealth" then f.pendHealth, f.pendPred = true, true
+    elseif part == "pred" then f.pendPred = true
+    elseif part == "indicators" then f.pendIndicators = true
+    else f.pendPower = true end
+    UF.pending[f] = true
+    UF.pendDriver:Show()
+end
+function UF.DrawPending(f)
+    if f.pendHealth then
+        f.pendHealth = nil
+        UpdateHealth(f, true)
+        -- death and release come as health ticks: the power text blanks (or returns) with them
+        local dead = UF.IsDead(f.fuiUnit)
+        if dead ~= f.wasDead then
+            f.wasDead = dead
+            f.pendPower = nil
+            UpdatePower(f)
+        end
+    end
+    if f.pendPred then f.pendPred = nil UpdateHealPrediction(f) end
+    if f.pendPower then f.pendPower = nil UF.UpdatePowerValue(f) end
+end
+-- the icons (and the ring's state) after roster, leader and flag events, once a frame (F6). Hidden since the
+-- event: its OnShow draws them
+function UF.DrawPendingIndicators(f)
+    f.pendIndicators = nil
+    if f:IsVisible() then UpdateIndicators(f) end
+end
+UF.pendDriver:SetScript("OnUpdate", function(self)
+    self:Hide()
+    for f in pairs(UF.pending) do
+        UF.pending[f] = nil
+        if f.fuiUnit and UnitExists(f.fuiUnit) then
+            local ok, err = pcall(UF.DrawPending, f)
+            if not ok then geterrorhandler()(err) end
+        else
+            f.pendHealth, f.pendPred, f.pendPower = nil, nil, nil
+        end
+        -- (with no unit too: Edit Mode's sample icons show on a frame with none)
+        if f.pendIndicators then
+            local ok, err = pcall(UF.DrawPendingIndicators, f)
+            if not ok then geterrorhandler()(err) end
+        end
+    end
+end)
+
 local function OnUnitEvent(f, event, arg1, arg2, _, arg4, arg5)
     if arg1 == "player" and f.fuiUnit ~= "player" and COMBO_EVENTS[event] then
         -- the player's energy ticks are not combo point changes
@@ -2841,15 +3133,11 @@ local function OnUnitEvent(f, event, arg1, arg2, _, arg4, arg5)
         if f.Auras then ns.AuraPolicy.UpdateSide(f, f.fuiUnit) end
         return
     end
-    if event == "UNIT_HEALTH" or event == "UNIT_MAXHEALTH" then
-        UpdateHealth(f, true)
-        UpdateHealPrediction(f)   -- the overlays' range, and the amounts are clamped by the health missing
-        -- death and release come as health ticks: the power text blanks (or returns) with them
-        local dead = UF.IsDead(f.fuiUnit)
-        if dead ~= f.wasDead then
-            f.wasDead = dead
-            UpdatePower(f)
-        end
+    local hot = UF.HOT_EVENTS[event]
+    -- (hidden: drawn in full as it shows, the OnShow hook)
+    if hot and not f:IsVisible() then f.missedHot = true return end
+    if hot == "health" or hot == "maxhealth" or hot == "pred" then
+        UF.MarkPending(f, hot)
     elseif event == "UNIT_POWER_FREQUENT" or event == "UNIT_POWER_UPDATE" or event == "UNIT_MAXPOWER"
         or event == "UNIT_DISPLAYPOWER" then
         -- another power than the bar's (a cat's mana regen, a rogue's combo points): only Mana on
@@ -2868,20 +3156,24 @@ local function OnUnitEvent(f, event, arg1, arg2, _, arg4, arg5)
         elseif event == "UNIT_POWER_FREQUENT" then
             f.powerFrequentAt = GetTime()
         end
-        -- a new power type (a druid's form) lands at once: its value has nothing to do with the old one
-        UpdatePower(f, event ~= "UNIT_DISPLAYPOWER")
+        -- a new power type (a druid's form) lands at once: its value has nothing to do with the old one.
+        -- A tick: the value and text, once a frame (UF.MarkPending)
+        if hot == "power" then UF.MarkPending(f, "power") else UpdatePower(f, event ~= "UNIT_DISPLAYPOWER") end
     elseif event == "UNIT_THREAT_LIST_UPDATE" or event == "UNIT_THREAT_SITUATION_UPDATE"
         or event == "PLAYER_REGEN_DISABLED" or event == "PLAYER_REGEN_ENABLED" then
-        UpdateThreat(f)   -- (the fight's start and end: the player's Combat Glow)
-    elseif event == "UNIT_HEAL_PREDICTION" or event == "UNIT_ABSORB_AMOUNT_CHANGED" then
-        UpdateHealPrediction(f)
+        -- (the fight's start and end: the player's Combat Glow. With no threat option on, nothing: every settings
+        -- change redraws it through UpdateAll. 12-16, audit F12)
+        if UF.ThreatWanted(f) then UpdateThreat(f) end
     elseif event == "PLAYER_UPDATE_RESTING" or event == "GROUP_ROSTER_UPDATE" or event == "PARTY_LEADER_CHANGED"
         or event == "PLAYER_FLAGS_CHANGED" or event == "QUEST_LOG_UPDATE" or event == "PVP_TIMER_UPDATE" then
         -- the quest log only moves the quest mark: with it unchanged nothing else is redone (Edit Mode
         -- always redraws, for its sample icons)
+        -- Drawn once a frame (UF.MarkPending): a raid sends GROUP_ROSTER_UPDATE in bursts, often with
+        -- PARTY_LEADER_CHANGED and PLAYER_FLAGS_CHANGED, and each ran every icon and the ring again. 12-16,
+        -- performance audit F6
         if f:IsVisible() and not (event == "QUEST_LOG_UPDATE" and f.QuestIcon and not ns.EditPreviewing()
             and ICON_UI.QuestShown(f.fuiUnit) == f.questShown) then
-            UpdateIndicators(f)
+            UF.MarkPending(f, "indicators")
         end
     elseif event == "COMBO_TARGET_CHANGED" then
         -- Forever: points moved to a new target keep their count, so no power event fires
@@ -2912,7 +3204,7 @@ local function OnUnitEvent(f, event, arg1, arg2, _, arg4, arg5)
         ICON_UI.UpdateReady(f, event)
     elseif event == "UNIT_PORTRAIT_UPDATE" or event == "UNIT_MODEL_CHANGED" then
         UpdatePortrait(f)
-    elseif event:find("^UNIT_SPELLCAST") then
+    elseif UF.CAST_EVENT[event] or event:find("^UNIT_SPELLCAST") then
         UpdateCast(f, event, arg4, arg5)
     else
         f.lastReady = nil   -- the unit behind the token changed: the last one's ready check goes
@@ -3050,7 +3342,8 @@ end
 -- how many icons a frame shows, 1 to 12, in as many rows as they need (each row as many as fit in the
 -- corner). Unset: 8 in Addon Style, 6 in FlareUI and Forever Style; the focus frame 4 and the pet 3 in
 -- every style.
-UF.AURA_AMOUNT = { min = 1, max = 12, addon = 8, ring = 6, units = { focus = 4, pet = 3 } }
+-- up to 16 icons per kind (12 is too few on bosses)
+UF.AURA_AMOUNT = { min = 1, max = 16, addon = 8, ring = 6, units = { focus = 4, pet = 3 } }
 function UF.AuraAmountDefault(unit)
     local own = unit and UF.AURA_AMOUNT.units[unit]
     if own then return own end
@@ -3058,15 +3351,92 @@ function UF.AuraAmountDefault(unit)
     return style == "addon" and UF.AURA_AMOUNT.addon or UF.AURA_AMOUNT.ring
 end
 function UF.AuraAmount(udb, isDebuff, unit)
-    local v = udb and (isDebuff and udb.debuffAmount or udb.buffAmount)
+    local v = udb and udb[isDebuff and "debuffAmount" or "buffAmount"]   -- an unset Max Debuffs takes the default, not Max Buffs
     if type(v) ~= "number" then return UF.AuraAmountDefault(unit) end
-    return math.max(UF.AURA_AMOUNT.min, math.min(UF.AURA_AMOUNT.max, math_floor(v + 0.5)))
+    return math.max(UF.AURA_AMOUNT.min, math.min(UF.AuraAmountMax(unit, isDebuff), math_floor(v + 0.5)))
 end
 
 -- A whole-width line's room
 function UF.AuraLine(f)
     local clear = (ns.UFRing and ns.UFRing.Applies(f)) and ns.UFRing.Clearance(f, AURA_GAP) or 0
     return f:GetWidth() - 2 * INSET - clear
+end
+
+-- BUFFS PER ROW / DEBUFFS PER ROW: how many of a kind go in one row before the next starts. Unset
+-- (the default, and the slider at its top): as many as fit, as before. The top is always how many fit
+-- in one row at the kind's size, in the room its place has (a corner: up to the frame's middle while
+-- the edge's other corner is in use; Above / Below the Frame and a corner on its own: the whole width
+-- less the ring's room), so it follows Buff / Debuff Size and Width.
+-- The room a place gives a row: frame width f (or the saved width, before the frame is laid out)
+function UF.AuraRoom(f, udb, place, alone)
+    local width = f and f:GetWidth() or 0
+    if width < 1 then width = udb and udb.width or 220 end
+    if not AURA.OPPOSITE[place] or alone then
+        local clear = (f and ns.UFRing and ns.UFRing.Applies(f)) and ns.UFRing.Clearance(f, AURA_GAP) or 0
+        return width - 2 * INSET - clear
+    end
+    return math_floor(width / 2) - INSET - 4
+end
+-- How many icons of size fit in a row of room (FlowLayout: n icons and the n - 1 gaps between them)
+function UF.AuraFit(size, room)
+    return math.max(1, math_floor((math.max(size, room) + AURA_SPACING) / (size + AURA_SPACING)))
+end
+function UF.AuraRowFit(unit, isDebuff)
+    local udb = GetUnitDb(unit)
+    local place = udb and udb[isDebuff and "debuffs" or "buffs"] or "OFF"
+    local other = udb and udb[isDebuff and "buffs" or "debuffs"] or "OFF"
+    local opposite = AURA.OPPOSITE[place]
+    return UF.AuraFit(ns.AuraSize(udb, isDebuff, 20), UF.AuraRoom(frames[unit], udb, place, opposite and other ~= opposite))
+end
+-- The saved Buffs / Debuffs per Row, no more than fit
+function UF.AuraPerRow(udb, isDebuff, fit)
+    local v = udb and udb[isDebuff and "debuffPerRow" or "buffPerRow"]   -- (not "a and b or c": an unset debuffPerRow would read the buffs')
+    if type(v) ~= "number" then return fit end
+    return math.max(1, math.min(fit, math_floor(v + 0.5)))
+end
+-- Max Buffs / Max Debuffs' top: 16, or on these frames three full rows when that is more
+UF.AURA_ROWS = { player = 3, target = 3, focus = 3 }
+function UF.AuraAmountMax(unit, isDebuff)
+    local rows = unit and UF.AURA_ROWS[unit]
+    if not rows then return UF.AURA_AMOUNT.max end
+    local fit = UF.AuraRowFit(unit, isDebuff)
+    return math.max(UF.AURA_AMOUNT.max, rows * UF.AuraPerRow(GetUnitDb(unit), isDebuff, fit))
+end
+-- The line a corner's lanes share, narrowed to a set per-row (a shared place: the wider of its kinds,
+-- so neither shows fewer than its setting). Nothing set: the line as it was.
+function UF.CapAuraLine(udb, lanes, lineSize)
+    if not udb or (type(udb.buffPerRow) ~= "number" and type(udb.debuffPerRow) ~= "number") then return lineSize end
+    local widest, largest = 0, 0
+    for _, lane in ipairs(lanes) do
+        if not lane.lead then
+            local size = ns.AuraSize(udb, lane.isDebuff, 20)
+            local per = UF.AuraPerRow(udb, lane.isDebuff, UF.AuraFit(size, lineSize))
+            widest = math.max(widest, per * (size + AURA_SPACING) - AURA_SPACING)
+            largest = math.max(largest, size)
+        end
+    end
+    if widest <= 0 then return lineSize end
+    return math.min(lineSize, math.max(widest, largest))
+end
+-- The Edit Mode rows (each unit frame's Auras section)
+function UF.PerRowSetting(unit, isDebuff)
+    local key = isDebuff and "debuffPerRow" or "buffPerRow"
+    local function Fit() return math.max(2, UF.AuraRowFit(unit, isDebuff)) end
+    return ns.WithLiveMax({
+        name = isDebuff and L["Debuffs per Row"] or L["Buffs per Row"], kind = LEM.SettingType.Slider,
+        default = Fit(), minValue = 1, maxValue = Fit(), valueStep = 1, liveMax = Fit,
+        get = function() return UF.AuraPerRow(GetUnitDb(unit), isDebuff, UF.AuraRowFit(unit, isDebuff)) end,
+        set = function(_, value, fromReset)
+            local u = GetUnitDb(unit)
+            if not u then return end
+            -- the top (or a reset): unset, so the row keeps filling up as the frame or icons change
+            if fromReset or type(value) ~= "number" or value >= UF.AuraRowFit(unit, isDebuff) then value = nil end
+            u[key] = value
+            local f = frames[unit]
+            if f then UF.Redraw(f) end
+        end,
+        desc = isDebuff and L["How many debuffs go in one row. At the top, as many as fit."]
+            or L["How many buffs go in one row. At the top, as many as fit."] })
 end
 
 -- Blizzard's sample auras are a fixed
@@ -3120,6 +3490,7 @@ local function ConfigureAuraCorner(f, corner, lanes, alone)
     else
         lineSize = math.max(largest, math_floor(f:GetWidth() / 2) - INSET - 4)
     end
+    lineSize = UF.CapAuraLine(udb, lanes, lineSize)   -- Buffs / Debuffs per Row
     local unit, font = f.fuiUnit, UF.Font(f.fuiUnit, "auras")
     local auraTimer = db and db.auraTimer or "none"
     local showTimer = auraTimer ~= "none"
@@ -3155,7 +3526,7 @@ local function ConfigureAuraCorner(f, corner, lanes, alone)
                 },
             })
             if not key then
-                print("|cffff0000FlareUI:|r aura group failed: " .. tostring(err))
+                ns.Print("aura group failed: " .. tostring(err), true)
             else
                 ns.AuraPolicy.Track(f, container, key, lane)
             end
@@ -3180,7 +3551,7 @@ local function ConfigureAuraCorner(f, corner, lanes, alone)
 end
 
 -- DISPEL HIGHLIGHT on the player frame (Auras > Dispel Highlight, off): the party frames' (PartyFrames.lua
--- PF.DispelHighlight), a dispellable debuff on you pulsing the border, and the ring, in its type's colour
+-- PF.DispelHighlight), a dispellable debuff on you in its type's colour: the border and the ring, the health bar
 function UF.LayoutDispelHighlight(f)
     local PF = ns.PartyFrames
     -- (target and focus too, for a friendly target you dispel)
@@ -3188,10 +3559,13 @@ function UF.LayoutDispelHighlight(f)
     if not (unit == "player" or unit == "target" or unit == "focus") or not (PF and PF.DispelHighlight) then return end
     local udb = GetUnitDb(unit)
     local setting = udb and udb.dispelHighlight or "off"
-    if setting == "off" and not f.AuraHighlight then return end
+    local onBorder, onBar = PF.DispelParts(setting)
+    if not (onBorder or onBar or f.AuraHighlight) then return end
     if not PF.NewDispelHighlight(f) then return end
     local plate = ns.UFRing and ns.UFRing.Plate and ns.UFRing.Plate(f) or false
     PF.DispelHighlight(f, setting, plate and true or false, udb and udb.border, udb and udb.height)
+    -- (built after the auras' side was read: read it here too)
+    if PF.DispelHighlightSide then PF.DispelHighlightSide(f, not ns.AuraPolicy.CanDispelOn(unit)) end
 end
 
 -- WEAPON ENCHANTS on the player frame: Forever keeps them out of the aura containers (Auras.lua
@@ -3265,8 +3639,13 @@ function UF.PlaceEnchants(f)
     local n = 0
     for _, b in ipairs(holder.enchants or {}) do
         if b.enchant then
-            b:ClearAllPoints()
-            b:SetPoint(point, anchor, relative, x + n * step, y)
+            -- (moved only when its spot changed: this runs on every inventory event. 12-16, performance audit B5)
+            local spot = point .. relative .. (x + n * step) .. ":" .. y
+            if b.FlareUI_UFSpot ~= spot then
+                b.FlareUI_UFSpot = spot
+                b:ClearAllPoints()
+                b:SetPoint(point, anchor, relative, x + n * step, y)
+            end
             n = n + 1
         end
     end
@@ -3320,6 +3699,7 @@ function UF.UpdateEnchants()
     else
         for _, b in ipairs(holder.enchants or {}) do b.enchant = nil b:Hide() end
         holder:SetScript("OnUpdate", nil)
+        holder.FlareUI_EnchantTicking = false   -- (AU.ShowEnchants sets the script again when icons come back)
     end
     -- the buffs make room
     if lead and #list ~= (holder.leadCount or 0) then
@@ -3478,6 +3858,8 @@ LayoutAuras = function(f)
     UF.UpdateEnchants()
     -- the groups were just given their layout-time filters: the unit's side and reach apply on top
     ns.AuraPolicy.Done(f, f.fuiUnit)
+    -- Buffs / Debuffs per Row and Max Buffs / Debuffs: their tops follow size and width
+    if editing then ns.RefreshLiveMax() end
 end
 
 -- Edit Mode: the containers render Blizzard's sample auras
@@ -3789,8 +4171,16 @@ function UF.CreateManaCost(bar, getAmount, getColor)
     local cost = CreateFrame("StatusBar", nil, clip)
     cost:SetMinMaxValues(0, 1)
     cost:SetValue(0)
+    bar.fuiManaCost = cost
     function cost:Refresh(powerType)
+        self.fuiPower = powerType
         local amount = getAmount()
+        -- none on a bar Smooth Animated Bars owns: its liquid recolours the bar, and the darker mana-blue
+        -- block would sit over it (the Damage Trail steps aside there too)
+        if ns.SAB and ns.SAB.owned[bar] then
+            clip:Hide()
+            return
+        end
         if (canaccessvalue(amount) and amount == nil) or not (canaccessvalue(powerType) and powerType == Enum.PowerType.Mana) then
             clip:Hide()
             return
@@ -3985,20 +4375,32 @@ end
 
 -- PLUMBER's pet food menu is a button over Blizzard's happiness face (PetFrameHappiness), which sits in the
 -- parked pet frame: it moves onto the face shown here. Found by its own method; moved out of a fight only.
-function UF.PlumberPetFood(face)
+-- Plumber initializes modules on PLAYER_ENTERING_WORLD (after FlareUI's PLAYER_LOGIN), so before world entry
+-- we just remember UF.plumberFace for UF:PLAYER_ENTERING_WORLD, and once in-world we run at most one
+-- bounded next-frame retry per explicit call (never looping if Plumber never creates the button).
+function UF.PlumberPetFood(face, retrying)
     local home = _G.PetFrameHappiness
     if not (face and home and C_AddOns.IsAddOnLoaded("Plumber")) or InCombatLockdown() then return end
+    UF.plumberFace = face
     local button = UF.plumberFood
     if not button then
         for _, child in ipairs({ home:GetChildren() }) do
             if type(child.GetFeedPetSpellName) == "function" and type(child.Attach) == "function" then button = child break end
         end
-        if not button then return end
+        if not button then
+            if not retrying and (UF.plumberPetEntered or (ns.SettingsReady and ns.SettingsReady())) and not UF.plumberPetRetry then
+                UF.plumberPetRetry = true
+                C_Timer.After(0, function()
+                    UF.plumberPetRetry = nil
+                    if UF.plumberFace and not UF.plumberFood then UF.PlumberPetFood(UF.plumberFace, true) end
+                end)
+            end
+            return
+        end
         UF.plumberFood = button
         -- (switched off and on again in Plumber: back to Blizzard's face, and then here)
         hooksecurefunc(button, "Attach", function() UF.PlumberPetFood(UF.plumberFace) end)
     end
-    UF.plumberFace = face
     if not button.enabled then return end
     button:SetParent(face)
     button:ClearAllPoints()
@@ -4043,7 +4445,7 @@ local ABSORB_COLOR    = { 0.67, 0.78, 0.92, 1 }           -- damage absorbs, the
 -- (the Colour Palette writes into these: UF.ApplyPalette)
 UF.HEAL_COLOR, UF.ABSORB_COLOR = HEAL_COLOR, ABSORB_COLOR
 local HEAL_TEXTURE    = "FlareUI Dark"
-local ABSORB_TEXTURE  = "FlareUI Striped"
+local ABSORB_TEXTURE  = "FlareUI Shield"
 
 -- (an atlas found is remembered: GetAtlasInfo makes a new table on each call, and the icons ask on
 -- every update)
@@ -4297,7 +4699,8 @@ function UF.CreateOverAbsorb(health, clip)
     return over
 end
 
-function UF.PlaceOverAbsorb(over, health, width, mirror, texture)
+-- color: the frame's own shield colour (the Resource Bars' palette); nil: the unit frames'
+function UF.PlaceOverAbsorb(over, health, width, mirror, texture, color)
     if not over then return end
     local fill = health:GetStatusBarTexture()
     local near = mirror and "RIGHT" or "LEFT"
@@ -4311,9 +4714,11 @@ function UF.PlaceOverAbsorb(over, health, width, mirror, texture)
     bar:SetReverseFill(not mirror)
     bar:SetStatusBarTexture(texture)
     -- see-through: the health still reads under it, also under a shield larger than the whole bar
-    -- (Templar's Bulwark covered all of it at 0.75)
-    bar:SetStatusBarColor(ABSORB_COLOR[1], ABSORB_COLOR[2], ABSORB_COLOR[3], 0.4)
+    -- (0.75 hid the health under a big shield; 0.4 made a shield on a full bar hard to see)
+    local c = color or ABSORB_COLOR
+    bar:SetStatusBarColor(c[1], c[2], c[3], UF.OVER_ABSORB_ALPHA)
 end
+UF.OVER_ABSORB_ALPHA = 0.6
 
 -- value nil: none (Edit Mode samples pass theirs on a 0..1 health)
 function UF.SetOverAbsorb(over, unit, max, value)
@@ -4609,6 +5014,9 @@ end
 -- Smooth Animated Bars took or gave back the bar (ns.SAB.Pass)
 function UF.BarLookOwnerChanged(bar)
     if bar and bar.fuiLookMirror ~= nil then UF.BarLook(bar, bar.fuiLookMirror, bar.fuiLookOn) end
+    -- the mana cost preview goes or comes back with it
+    local cost = bar and bar.fuiManaCost
+    if cost and cost.fuiPower ~= nil then cost:Refresh(cost.fuiPower) end
 end
 
 -- After each health update. unit: the bar's unit (nil: a sample, never dead unless dead is given);
@@ -4668,7 +5076,8 @@ end
 -- TINT HEALTH (saved as healthColor): the health bar's colour follows the health left.
 --   off    : the frame's own colour (class, reaction, green)
 --   low    : that colour, red under 30%
---   health : green at full, yellow at half, red when nearly dead
+--   health : green at full, yellow at half, red when nearly dead; with Class Colours on,
+--            a player's class colour stands for the green (a curve per colour, as "low")
 -- Health is secret, so Lua never sees the percent: UnitHealthPercent evaluates a colour curve and
 -- hands back the colour, which goes straight to SetStatusBarColor. "low" needs a curve per base
 -- colour (step: red, then the base at 30%), cached by colour; a secret base (a chained unit's
@@ -4676,7 +5085,7 @@ end
 -- party, raid and boss tiles (their pets and targets follow) and the Resource Bars' health bar.
 -- In each frame's Behaviour section (any row not in Size or Text lands there: Core.lua
 -- ns.SplitFrameItems). Default Off.
-UF.HealthTint = { AT = 0.3, RED = { 0.85, 0.1, 0.1 }, YELLOW = { 0.95, 0.8, 0.1 }, steps = {} }
+UF.HealthTint = { AT = 0.3, RED = { 0.85, 0.1, 0.1 }, YELLOW = { 0.95, 0.8, 0.1 }, steps = {}, gradients = {} }
 function UF.HealthColorMode(db)
     local v = db and db.healthColor
     if v == "low" or v == "health" then return v end
@@ -4684,8 +5093,34 @@ function UF.HealthColorMode(db)
 end
 -- the colour must be set again on every health change (not only on a unit or setting change)
 function UF.HealthColorLive(db) return UF.HealthColorMode(db) ~= "off" end
-function UF.HealthTint.Gradient()
+-- top (optional): the full-health colour in place of the green (a class colour); nil when secret
+function UF.HealthTint.Gradient(r, g, b)
     local T = UF.HealthTint
+    -- (the access check before the nil test: a secret can't even be compared with nil)
+    if not canaccessvalue(r) then return nil end
+    if r ~= nil then
+        if not (canaccessvalue(g) and canaccessvalue(b)) then return nil end
+        -- the last colour asked again (every health change): its curve without a new key string
+        if T.gradientCurve ~= nil and r == T.gradientR and g == T.gradientG and b == T.gradientB then
+            return T.gradientCurve or nil
+        end
+        local key = string.format("%.3f:%.3f:%.3f", r, g, b)
+        local curve = T.gradients[key]
+        if curve == nil then
+            curve = false
+            local ok, made = pcall(C_CurveUtil.CreateColorCurve)
+            if ok and made then
+                pcall(made.SetType, made, Enum.LuaCurveType.Linear)
+                made:AddPoint(0, CreateColor(T.RED[1], T.RED[2], T.RED[3], 1))
+                made:AddPoint(0.5, CreateColor(T.YELLOW[1], T.YELLOW[2], T.YELLOW[3], 1))
+                made:AddPoint(1, CreateColor(r, g, b, 1))
+                curve = made
+            end
+            T.gradients[key] = curve
+        end
+        T.gradientR, T.gradientG, T.gradientB, T.gradientCurve = r, g, b, curve
+        return curve or nil
+    end
     if T.gradient == nil then
         T.gradient = false
         local ok, curve = pcall(C_CurveUtil.CreateColorCurve)
@@ -4703,6 +5138,7 @@ end
 function UF.HealthTint.Step(r, g, b)
     local T = UF.HealthTint
     if not (canaccessvalue(r) and canaccessvalue(g) and canaccessvalue(b)) then return nil end
+    if T.stepCurve ~= nil and r == T.stepR and g == T.stepG and b == T.stepB then return T.stepCurve or nil end
     local key = string.format("%.3f:%.3f:%.3f", r, g, b)
     local curve = T.steps[key]
     if curve == nil then
@@ -4716,33 +5152,42 @@ function UF.HealthTint.Step(r, g, b)
         end
         T.steps[key] = curve
     end
+    T.stepR, T.stepG, T.stepB, T.stepCurve = r, g, b, curve
     return curve or nil
 end
 function UF.HealthTint.CurveRGB(unit, curve)
     local color = UnitHealthPercent(unit, true, curve)
     return color:GetRGB()
 end
--- The health bar's colour with the frame's Health Colour (db: the frame's settings)
-function UF.HealthBarColor(unit, classOn, db)
+-- The health bar's colour with the frame's Health Colour (db: the frame's settings). plain: By Health
+-- always from green (the nameplates' own Health colour mode, which isn't Class Colours)
+function UF.HealthBarColor(unit, classOn, db, plain)
     local mode = UF.HealthColorMode(db)
     local r, g, b = GetHealthColor(unit, classOn)
     if mode == "off" or not (C_CurveUtil and C_CurveUtil.CreateColorCurve and UnitHealthPercent) then return r, g, b end
     if not UnitIsConnected(unit) or UnitIsTapDenied(unit) then return r, g, b end
     local curve
-    if mode == "health" then curve = UF.HealthTint.Gradient() else curve = UF.HealthTint.Step(r, g, b) end
+    if mode == "health" and classOn and not plain and Readable(UnitIsPlayer(unit)) then
+        curve = UF.HealthTint.Gradient(r, g, b)   -- (a secret class colour: nil, so it keeps its own colour)
+    elseif mode == "health" then
+        curve = UF.HealthTint.Gradient()
+    else
+        curve = UF.HealthTint.Step(r, g, b)
+    end
     if not curve then return r, g, b end
     local ok, cr, cg, cb = pcall(UF.HealthTint.CurveRGB, unit, curve)
     if ok then return cr, cg, cb end   -- (never test cr itself: a secret number cannot be tested)
     return r, g, b
 end
--- Edit Mode samples: the same colours from the sample's plain health (0..1) and base colour
-function UF.SampleHealthColor(db, health, r, g, b)
+-- Edit Mode samples: the same colours from the sample's plain health (0..1) and base colour.
+-- classTop: the base is a player's class colour with Class Colours on (By Health starts from it)
+function UF.SampleHealthColor(db, health, r, g, b, classTop)
     local T, mode = UF.HealthTint, UF.HealthColorMode(db)
     if mode == "low" then
         if health < T.AT then return T.RED[1], T.RED[2], T.RED[3] end
         return r, g, b
     elseif mode == "health" then
-        local green = ns.HEALTH_GREEN
+        local green = classTop and { r, g, b } or ns.HEALTH_GREEN
         local from, to, t
         if health < 0.5 then from, to, t = T.RED, T.YELLOW, health / 0.5 else from, to, t = T.YELLOW, green, (health - 0.5) / 0.5 end
         return from[1] + (to[1] - from[1]) * t, from[2] + (to[2] - from[2]) * t, from[3] + (to[3] - from[3]) * t
@@ -4757,7 +5202,7 @@ function UF.HealthColorSetting(get, set)
             { text = L["By Health"], value = "health", isRadio = true },
         },
         get = function() return UF.HealthColorMode({ healthColor = get() }) end, set = set,
-        desc = L["The health bar's colour follows the health left:\n* On Low Health: red under 30%\n* By Health: green at full, yellow at half, red when nearly dead. Takes over from Class Colours.\nOffline and tapped units stay grey."] }
+        desc = L["Colours the health bar by the health left:\n* On Low Health: red under 30%\n* By Health: green at full, yellow at half, red near death"] }
 end
 
 -- SMOOTH ANIMATED BARS SUPPORT. Smooth Animated Bars (SAB, MIT, its own
@@ -4889,9 +5334,20 @@ function ns.SAB.UnitFrame(f)
     end
 end
 
+-- Whether a unit has any incoming heal or shield (12-16, performance audit F1). Without either, a health tick changes
+-- nothing on the overlays: they stay empty, so the frame skips them until a heal or absorb event comes. The raw
+-- totals, not the calculator's (clamped to the health missing, a heal on a full unit reads 0). Unreadable: yes.
+function UF.PredictionArmed(unit)
+    local okH, heals = pcall(UnitGetIncomingHeals, unit)
+    local okA, absorbs = pcall(UnitGetTotalAbsorbs, unit)
+    if not (okH and okA and canaccessvalue(heals) and canaccessvalue(absorbs)) then return true end
+    return (heals or 0) > 0 or (absorbs or 0) > 0
+end
+
 function UpdateHealPrediction(f)
     local heal, absorb = f.HealBar, f.AbsorbBar
     if not heal then return end
+    f.predArmed = ns.EditPreviewing() or UF.PredictionArmed(f.fuiUnit)
     -- Edit Mode: a sample incoming heal and barrier on the sample health (UpdateHealth, 0..1)
     if ns.EditPreviewing() then
         heal:SetMinMaxValues(0, 1)
@@ -4949,6 +5405,19 @@ UF.THREAT_RING_SIZE = 8   -- added to the frame font's size above the ring
 -- the ring's frame is the box round its art, shadow and all, wider on its outer side: the number moves
 -- this share of the ring's width towards the frame, over the ring's middle
 UF.THREAT_RING_NUDGE = 0
+-- whether this frame shows anything threat-driven: Threat Text, Threat Glow, the player's Combat Glow
+function UF.ThreatWanted(f)
+    local unit = f.fuiUnit
+    if UF.THREAT_PERCENT_UNITS[unit] then
+        local udb = GetUnitDb(unit)
+        if udb and udb.threatPercent then return true end
+    end
+    if not f.threatTint then return false end
+    local info = UNITS[unit]
+    if unit == "player" then return info.combatGlow and UF.GlowOn(unit, "combatGlow") and true or false end
+    return info.threatGlow and not info.noThreatGlow and UF.GlowOn(unit, "threatGlow") and true or false
+end
+
 function UF.UpdateThreatPercent(f)
     local unit = f.fuiUnit
     if not UF.THREAT_PERCENT_UNITS[unit] then return end
@@ -4969,7 +5438,6 @@ function UF.UpdateThreatPercent(f)
     local laid = ring and "ring" or (mirrored and "mirror" or "plain")
     if f.threatLaid ~= laid then
         f.threatLaid = laid
-        local db = GetDb()
         text:ClearAllPoints()
         if ring then
             ApplyFont(text, UF.Font(f.fuiUnit, "health"), UF.THREAT_RING_SIZE)
@@ -5001,9 +5469,15 @@ function UF.UpdateThreatPercent(f)
         end
     end
     text:Show()
-    local display, status, secret, isLead
     -- Edit Mode shows a sample whatever is targeted
-    if ns.EditPreviewing() then
+    UF.FillThreatText(text, unit, ring, f.HealthText, ns.EditPreviewing())
+end
+-- the threat number itself (the unit frames, and the boss frames' tiles in PartyFrames.lua): above a
+-- ring in the threat colour; else " | 42%" after the health value, the bar's text colour with the
+-- number in the threat colour. sample: 75%, whatever the unit.
+function UF.FillThreatText(text, unit, ring, valueText, sample)
+    local display, status, secret, isLead
+    if sample then
         display, status = 75, 1
     else
         display, status, secret, isLead = ns.ThreatPercent(unit)
@@ -5021,7 +5495,7 @@ function UF.UpdateThreatPercent(f)
         text:SetTextColor(r, g, b)
         text:SetFormattedText(percent, shown)
     else
-        text:SetTextColor(f.HealthText:GetTextColor())
+        text:SetTextColor(valueText:GetTextColor())
         text:SetFormattedText(" | |cff%02x%02x%02x" .. percent .. "|r", r * 255, g * 255, b * 255, shown)
     end
 end
@@ -5099,7 +5573,7 @@ function ICON_UI.QuestShown(unit)
     local show = Readable(UnitIsQuestBoss(unit)) == true
     if not show and Readable(UnitCanAttack("player", unit)) then
         show = Readable(C_QuestLog.UnitIsRelatedToActiveQuest(unit)) == true
-        -- (BearAE 12-01) a mob that only drops a quest item reads unrelated: an open objective of yours in its
+        -- a mob that only drops a quest item reads unrelated: an open objective of yours in its
         -- tooltip counts too (the nameplates' reader, Nameplates.lua: loaded with the module off as well)
         local NPm = ns.Nameplates
         if not show and NPm and NPm.QuestLines then show = type(NPm.QuestLines(unit, true)) == "string" end
@@ -5124,7 +5598,7 @@ function UpdateIndicators(f)
         end
     end
     if f.LeaderIcon then
-        -- (Hansomnia) any group's leader, as Blizzard's target frame shows it: not only your own group's
+        -- any group's leader, as Blizzard's target frame shows it: not only your own group's
         local leader = readable(UnitIsGroupLeader(unit)) or (UnitLeadsAnyGroup and readable(UnitLeadsAnyGroup(unit)))
         local assist = readable(UnitIsGroupAssistant(unit))
         if not ICON_UI.Shown(unit, "leader") then
@@ -5743,7 +6217,7 @@ end
 --------------------------------------------------
 function UF.ShiftManaTest()
     local f = UF.PlayerFrame and UF.PlayerFrame()
-    local function Say(text) print("|cff33ff99FlareUI:|r " .. text) end
+    local function Say(text) ns.Print(text) end
     if not f then Say("the player frame is off.") return end
     if not f.ShiftMana then
         if InCombatLockdown() then Say("out of a fight the first time.") return end
@@ -5877,8 +6351,8 @@ function UF:IsMouseOverUnit(unit)
     local f = frames[unit]
     if not (f and f:IsVisible()) then return false end
     if f:IsMouseOver() or (ns.UFRing and ns.UFRing.MouseOverHit(f)) then return true end
-    -- (GitHub #180) its buffs and debuffs too: faded they still took the pointer and showed their
-    -- tooltips, but didn't bring the frame back. Asked of what the pointer is on, nothing measured.
+    -- its buffs and debuffs too: faded they still take the pointer and show their tooltips, so
+    -- they bring the frame back. Asked of what the pointer is on, nothing measured.
     return f.Auras and UF.PointerUnder(f) or false
 end
 
@@ -5919,12 +6393,11 @@ end
 --------------------------------------------------
 UF.RANGE_ALPHA = 0.45
 -- Never a "next swing" attack (Heroic Strike, Raptor Strike, Maul): the game has those in range at any
--- distance, so the frame never faded. young: until the class knows its last harm spell (a hunter's Wing
--- Clip, level 12), this one too, or the frame would fade in melee.
+-- distance, so the frame would never fade. Up close, ns.HunterClose keeps a hunter's frame bright instead.
 UF.RANGE_SPELLS = {   -- rank-1 spell IDs; only the ones the player knows are used
     WARRIOR = { harm = { 772, 100 } },                               -- Rend, Charge
     ROGUE   = { harm = { 1752, 2764 } },                             -- Sinister Strike, Throw
-    HUNTER  = { harm = { 75, 2974 }, young = 2973 },                 -- Auto Shot, Wing Clip; Raptor Strike
+    HUNTER  = { harm = { 75, 3044, 1978, 2974 }, help = { 136 } },   -- Auto Shot, Arcane Shot, Serpent Sting, Wing Clip; Mend Pet
     PALADIN = { harm = { 20271, 853 }, help = { 635 } },             -- Judgement, Hammer of Justice; Holy Light
     PRIEST  = { harm = { 585, 589 }, help = { 2050, 1243 } },        -- Smite, Shadow Word: Pain; Lesser Heal, Fortitude
     SHAMAN  = { harm = { 403, 8042 }, help = { 331 } },              -- Lightning Bolt, Earth Shock; Healing Wave
@@ -5980,19 +6453,21 @@ function UF.RangeKnown(kind)
                 if known then table.insert(UF.rangeKnown[k], known) end
             end
         end
-        local young, harm = lists.young, lists.harm
-        if young and #UF.rangeKnown.harm < #harm then table.insert(UF.rangeKnown.harm, young) end
     end
     return UF.rangeKnown[kind]
 end
 
 -- Sets f's alpha from unit's range: full in Edit Mode, for the player, for a range nobody can check,
 -- and with the frame's Range Check off (rangeCheck, on by default)
+-- (UF.RANGE_OFF_FIRST: the pet's and target-of frames' Range Check starts off)
+function UF.RangeOff(unit)
+    local u = GetUnitDb(unit)
+    return (u and u.rangeCheck == false) or (UF.RANGE_OFF_FIRST[unit] and not (u and u.rangeCheck)) or false
+end
+
 function UF.ApplyRangeAlpha(f, unit)
     if not f then return end
-    local u = GetUnitDb(unit)
-    -- (UF.RANGE_OFF_FIRST: the pet's and target-of frames' Range Check starts off)
-    local off = (u and u.rangeCheck == false) or (UF.RANGE_OFF_FIRST[unit] and not (u and u.rangeCheck))
+    local off = UF.RangeOff(unit)
     if ns.EditPreviewing() or off or not UnitExists(unit)
             or canaccessvalue(UnitIsUnit(unit, "player")) and UnitIsUnit(unit, "player") then
         f:SetAlpha(1)
@@ -6009,7 +6484,7 @@ function UF.ApplyRangeAlpha(f, unit)
     end
     local canAttack = UnitCanAttack("player", unit)
     if not canaccessvalue(canAttack) then f:SetAlpha(1) return end
-    local out, hasSecret, secret = false, false, nil
+    local out, hasSecret, secret, answered = false, false, nil, false
     local list = UF.RangeKnown(canAttack and "harm" or "help")
     -- a cat or bear fights in melee: its casting spells would keep it bright at 30 yards
     if canAttack and UF.MELEE_FORMS[GetShapeshiftFormID and GetShapeshiftFormID() or 0] and #UF.RangeKnown("melee") > 0 then
@@ -6023,11 +6498,20 @@ function UF.ApplyRangeAlpha(f, unit)
             f:SetAlpha(1)
             return
         elseif r == false then
-            out = true
+            out, answered = true, true
         end
     end
+    -- no spell answers for this unit (one your spells can't target, or none known yet): about
+    -- 28 yards, as LibRangeCheck measures it. The game blocks that question in a fight.
+    if not answered and not hasSecret then out = UF.FarByInteract(unit) end
     if hasSecret and f.SetAlphaFromBoolean and pcall(f.SetAlphaFromBoolean, f, secret, 1, UF.RANGE_ALPHA) then return end
     f:SetAlpha((out and not ns.HunterClose(unit)) and UF.RANGE_ALPHA or 1)
+end
+
+function UF.FarByInteract(unit)
+    if InCombatLockdown() or not CheckInteractDistance then return false end
+    local ok, near = pcall(CheckInteractDistance, unit, 4)
+    return ok and canaccessvalue(near) and near == false or false
 end
 
 -- /fui range: what the fading reads for the target (developer probe, English only). Prints the
@@ -6073,13 +6557,32 @@ end
 
 -- target, focus, pet and the target-of frames re-check five times a second while shown (range has no event for them)
 UF.RANGE_UNITS = { "target", "focus", "pet", "targettarget", "focustarget" }
--- the ones whose Range Check starts off (the pet; Target of Target and Target of Focus
---, Kelvan): on only once switched on
+-- the ones whose Range Check starts off (the pet; Target of Target and Target of Focus): on
+-- only once switched on
 UF.RANGE_OFF_FIRST = { pet = true, targettarget = true, focustarget = true }
 function UF.UpdateFrameRanges()
     for _, unit in ipairs(UF.RANGE_UNITS) do
         local f = frames[unit]
-        if f and f:IsShown() then UF.ApplyRangeAlpha(f, unit) end
+        if f and not UF.rangeIdle[unit] and f:IsShown() then UF.ApplyRangeAlpha(f, unit) end
+    end
+end
+-- The 0.2 s check runs only while some frame has Range Check on (12-16, performance audit F9); a frame with it off is
+-- set bright once and skipped. Re-read on every settings refresh (UF:Refresh).
+UF.rangeIdle = {}
+function UF.SyncRangeTicker()
+    local any = false
+    for _, unit in ipairs(UF.RANGE_UNITS) do
+        local f = frames[unit]
+        local off = UF.RangeOff(unit)
+        UF.rangeIdle[unit] = off or nil
+        if f and off then f:SetAlpha(1) end
+        if f and not off then any = true end
+    end
+    if any and not UF.rangeTicker then
+        UF.rangeTicker = C_Timer.NewTicker(0.2, UF.UpdateFrameRanges)
+    elseif not any and UF.rangeTicker then
+        UF.rangeTicker:Cancel()
+        UF.rangeTicker = nil
     end
 end
 
@@ -6177,7 +6680,7 @@ local function CreateUnitFrame(unit)
     f:SetFrameLevel(10 + (10 - (info.order or 9)) * 20)
 
     BuildBody(f)
-    local level, overlay = f:GetFrameLevel(), f.Overlay
+    local overlay = f.Overlay
 
     if unit == "player" and PlayerClass() == "DRUID" then UF.CreateShiftMana(f) end
 
@@ -6259,6 +6762,15 @@ local function CreateUnitFrame(unit)
 
     -- hidden frames skip these two in their events (the player's, by Hide Player Frame in a party)
     f:HookScript("OnShow", function(self)
+        -- health, power and heal events it skipped while hidden (OnUnitEvent): drawn now
+        if self.missedHot then
+            self.missedHot = nil
+            if self.fuiUnit and UnitExists(self.fuiUnit) then
+                UpdateHealth(self)
+                UpdatePower(self)
+                UpdateHealPrediction(self)
+            end
+        end
         UpdateIndicators(self)
         if ns.UFRing then ns.UFRing.UpdateThreat(self) end
     end)
@@ -6271,8 +6783,10 @@ local function CreateUnitFrame(unit)
             if elapsed < 0.2 then return end
             elapsed = 0
             if not UnitExists(self.fuiUnit) then return end
-            UpdateHealth(self)
-            UpdatePower(self)
+            -- as a change on the unit shown: a polled frame never glides, trails or pulses, so this only
+            -- keeps the bar colours while the class (read again here) and the power type stay the same
+            UpdateHealth(self, true)
+            UpdatePower(self, true)
             -- no event says this unit changed (the target's target can switch unseen), so the GUID
             -- does when it can be read: name and level on every frame, portrait and ring where shown
             local guid = UnitGUID(self.fuiUnit)
@@ -6403,7 +6917,7 @@ function UF.MediaValues(mediaType, base, first)
         return values
     end
 end
-UF.FLAREUI_BARS = { "FlareUI Flat", "FlareUI Dark", "FlareUI Light", "FlareUI Striped" }
+UF.FLAREUI_BARS = { "FlareUI Flat", "FlareUI Dark", "FlareUI Light", "FlareUI Striped", "FlareUI Shield" }
 
 -- Bar, Cast Bar and Absorb Texture values
 local function BuildTextureValues()
@@ -6420,11 +6934,6 @@ local function BuildBorderValues(withFrameDefault)
         table.insert(values, 1, { text = L["None"], value = UF.NO_BORDER, isRadio = true })
         return values
     end
-end
-
--- Edit Mode dialogs in collapsible sections (Core.lua ns.EditSections: open state for the session)
-local function EditSections()
-    return ns.EditSections()
 end
 
 --------------------------------------------------
@@ -6455,12 +6964,12 @@ function UF.GetPlayerCastHolder() return playerCastHolder end
 local function CreatePlayerCastBar()
     if playerCastHolder then return playerCastHolder end
     local holder = CreateFrame("Frame", "FlareUI_UF_PlayerCastBar", UIParent)
-    holder:SetFrameStrata("MEDIUM")
-    -- above the resource bars (and their swing bar), which stack at levels 10-114 in MEDIUM
+    -- Blizzard's cast bar's strata (PlayerCastingBarFrameTemplate): above every action bar and the resource bars
+    holder:SetFrameStrata("HIGH")
     holder:SetFrameLevel(130)
     holder:SetClampedToScreen(true)
     holder.fuiUnit = "playercastbar"
-    holder.editModeName = "FlareUI Player Cast Bar"
+    holder.editModeName = "FlareUI " .. L["Player Cast Bar"]
     holder.Cast = CreateCastBar(holder, "player")
     holder.Cast.standalone = true
     -- Cinematic fades this holder between fights, as the game's cast bar: the bar itself stays up, so
@@ -6482,8 +6991,9 @@ local function CreatePlayerCastBar()
 end
 
 -- Both player cast bars brought up to date: the FlareUI Player Cast Bar (made only while Player Cast Bar
--- is on) and the player frame's own. A plain frame: fine in a fight.
-function UF.ApplyPlayerCastMode()
+-- is on) and the player frame's own. A plain frame: fine in a fight. laidOut: the player frame is (or is about to
+-- be) laid out with this mode anyway (login: Init, then the login Refresh; it was laid out three times, 12-16)
+function UF.ApplyPlayerCastMode(laidOut)
     if playerCastHolder then
         playerCastHolder:SetShown(UF.PlayerCastOn())
         UpdateCastBar(playerCastHolder.Cast, IsCastEnabled(playerCastHolder.Cast))
@@ -6491,7 +7001,7 @@ function UF.ApplyPlayerCastMode()
     local f = frames.player
     if f and f.Cast then
         UpdateCastBar(f.Cast, IsCastEnabled(f.Cast))
-        if not InCombatLockdown() then LayoutFrame(f) end
+        if not laidOut and not InCombatLockdown() then LayoutFrame(f) end
     end
 end
 
@@ -6631,7 +7141,7 @@ function UF.CombatTextSync()
         ct.events:UnregisterAllEvents()
         if any then
             pcall(ct.events.RegisterUnitEvent, ct.events, "UNIT_COMBAT", "player", "pet")
-            -- (11-29) the target and focus too: one RegisterUnitEvent takes two units, so they go through a
+            -- the target and focus too: one RegisterUnitEvent takes two units, so they go through a
             -- second frame
             local target, focus = UF.CombatTextOn("target"), UF.CombatTextOn("focus")
             if target or focus then
@@ -6698,15 +7208,25 @@ function UF.RefreshResourceBars()
     if ns.ResourceBars and ns.ResourceBars.Refresh then ns.ResourceBars:Refresh() end
 end
 
+-- Width and Height (and Cast Bar Height) per Edit Mode layout, as Blizzard keeps sizes (ProfileLayout.lua, vyf 12-17)
+UF.LAYOUT_SIZES = { width = true, height = true, castHeight = true }
+UF.LAYOUT_SIZE_FIELDS = { "width", "height", "castHeight" }
+function UF.SetSize(layoutName, prefix, settings, key, value)
+    local db = GetDb()
+    if not (db and ns.SetLayoutSize) then settings[key] = value return end
+    db.layouts = db.layouts or {}
+    ns.SetLayoutSize(db.layouts, layoutName or LEM:GetActiveLayoutName() or "Modern", prefix .. key, settings, key, value)
+end
+
 local function BuildPlayerCastSettings()
     local function get(key, default)
         return function() local c = GetPlayerCastDb(); local v = c and c[key]; if v == nil then return default end; return v end
     end
     local function set(key)
-        return function(_, value)
+        return function(layoutName, value)
             local c = GetPlayerCastDb()
             if not c then return end
-            c[key] = value
+            if UF.LAYOUT_SIZES[key] then UF.SetSize(layoutName, "playerCast:", c, key, value) else c[key] = value end
             UF.RedrawPlayerCast()
         end
     end
@@ -6716,23 +7236,19 @@ local function BuildPlayerCastSettings()
     end
     local getShowIcon, setShowIcon = show("icon")
     local getShowTimer, setShowTimer = show("timer")
-    -- the same sections, in the same order, as the frames (Show Icon, Show Spell Timer and Spell
-    -- Pushback are their Cast Bar section's rows too)
-    local Section, settings = EditSections()
+    -- the same sections, in the same order, as the frames (on the frames these are all Cast Bar rows)
+    local Section, settings = ns.EditSections()   -- collapsible sections (Core.lua)
     Section("Size", {
         { name = L["Width"], kind = LEM.SettingType.Slider, default = UF.CAST_WIDTH, minValue = 100, maxValue = 650, valueStep = 1, get = get("width", UF.CAST_WIDTH), set = set("width") },
         { name = L["Height"], kind = LEM.SettingType.Slider, default = 25, minValue = 8, maxValue = 48, valueStep = 1, get = get("height", 25), set = set("height") },
     })
     local castItems = {
-        { name = L["Show Icon"], kind = LEM.SettingType.Checkbox, default = true, get = getShowIcon, set = setShowIcon,
-          desc = L["The spell's icon, left of the bar."] },
         { name = L["Show Spell Timer"], kind = LEM.SettingType.Checkbox, default = true, get = getShowTimer, set = setShowTimer,
           desc = L["The time left, at the right end of the bar."] },
         { name = L["Show Spell Pushback"], kind = LEM.SettingType.Checkbox, default = false, get = get("pushback", false), set = set("pushback"),
           desc = L["Next to the timer: how far hits pushed your cast back or cut your channel short, like \"+0.5\"."] },
         { name = L["Show Craft Batch"], kind = LEM.SettingType.Checkbox, default = false, get = get("craftBatch", false), set = set("craftBatch"),
           desc = L["Crafting several of one item runs one bar over them all, with how many are made, like (2/5). Off: a bar per craft, with the batch's time left after it."] },
-        UF.LatencySetting(get("latency", true), set("latency")),
     }
     Section("Look", {
         { name = L["Bar Texture"], kind = LEM.SettingType.Dropdown, default = DEFAULT_TEXTURE, values = BuildTextureValues(), get = get("texture", DEFAULT_TEXTURE), set = set("texture") },
@@ -6741,8 +7257,14 @@ local function BuildPlayerCastSettings()
         -- (here under Look; on the frames, in their Cast Bar section)
         UF.CastCenterSetting(GetPlayerCastDb, set("castCenter")),
         UF.CastGlowSetting(GetPlayerCastDb, set("castGlow")),
+        -- what the bar draws: Look's Show; Behaviour's Show keeps the timer, pushback and craft batch
+        { name = L["Show Icon"], kind = LEM.SettingType.Checkbox, default = true, get = getShowIcon, set = setShowIcon,
+          desc = L["The spell's icon, left of the bar."] },
+        { name = L["Show Channel Ticks"], kind = LEM.SettingType.Checkbox, default = false, get = get("channelTicks", false), set = set("channelTicks"),
+          desc = L["Lines on channelled spells (Arcane Missiles, Drain Life, Mind Flay, Blizzard…) where each tick lands."] },
+        UF.LatencySetting(get("latency", true), set("latency")),
     })
-    -- the bar is the frame here: no Cast Bar section, its rows are Behaviour
+    -- the bar is the frame here: no Cast Bar section; Look draws, Behaviour times
     Section("Behaviour", castItems)
     -- last: Visibility and Faded Opacity (Visibility.lua; Always by default)
     if ns.Visibility and ns.Visibility.PlayerCastSettings then
@@ -6780,10 +7302,10 @@ local function BuildSettings(unit)
     local info = UNITS[unit]
     local function get(key) return function() local u = GetUnitDb(unit); return u and u[key] end end
     local function set(key)
-        return function(_, value)
+        return function(layoutName, value)
             local u = GetUnitDb(unit)
             if not u then return end
-            u[key] = value
+            if UF.LAYOUT_SIZES[key] then UF.SetSize(layoutName, unit .. ":", u, key, value) else u[key] = value end
             local f = frames[unit]
             if f then UF.Redraw(f) end
         end
@@ -6866,6 +7388,7 @@ local function BuildSettings(unit)
         }
         settings[#settings + 1] = { name = L["Portrait"], kind = LEM.SettingType.Dropdown, default = "none",
             values = portraitValues,
+            desc = L["What shows in the portrait:\n* 2D: the unit's face\n* Class Icon: a player's class icon"],
             -- the Forever style always has a portrait: None is left out there
             generator = function(_, rootDescription, data)
                 local ring = ns.UFRing and ns.UFRing.On()
@@ -6931,7 +7454,7 @@ local function BuildSettings(unit)
                 end
                 refreshCombo()
             end,
-            desc = L["Classic: gems round the portrait. Modern: a bar along the top of the health bar, as in Modern Style."] }
+            desc = L["Your combo points on the target frame:\n* Classic: gems round the portrait (the ring styles)\n* Modern: a bar along the top of the health bar"] }
     end
     if UF.THREAT_PERCENT_UNITS[unit] then
         settings[#settings + 1] = { name = L["Threat Text"], kind = LEM.SettingType.Checkbox, default = false,
@@ -6949,6 +7472,8 @@ local function BuildSettings(unit)
     -- (no Show Name: Forever Style's name box always shows the name, as Blizzard's)
     settings[#settings + 1] = { name = L["Show Level"], kind = LEM.SettingType.Checkbox, default = defaults.showLevel ~= false, get = get("showLevel"), set = set("showLevel") }
     settings[#settings + 1] = UF.ValuesOnHoverSetting(get("valuesOnHover"), set("valuesOnHover"))
+    -- FlareUI and Modern styles: Forever Style's plate has its own name box
+    settings[#settings + 1] = UF.TwoLineSetting(get("twoLineText"), set("twoLineText"), onPlate)
     settings[#settings + 1] = (function()
         local ret = { name = L["Level Disc Scale"], kind = LEM.SettingType.Slider, default = 100, minValue = 50, maxValue = 100, valueStep = 5,
           formatter = function(value) return value end,   -- plain: "100%" clips the value box
@@ -6991,6 +7516,23 @@ local function BuildSettings(unit)
         settings[#settings + 1] = { name = L["Mirror Bars"], kind = LEM.SettingType.Checkbox, default = defaults.mirror or false, get = function() local u = GetUnitDb(unit); return u and u.mirror or false end,
             set = function(_, value) local u = GetUnitDb(unit); if not u then return end; u.mirror = value; local f = frames[unit]; if f then UF.Redraw(f); AttachExtras(f) end end,
             desc = L["The bars fill from the other side and their texts swap sides, so the frame faces the other way."] }
+    end
+    -- Mirror Portrait: the picture turned round on a frame laid out as the target frame; off, as the game draws it
+    if info.mirrorable or info.mirrorOption or (ns.UFRing and ns.UFRing.FLIP_UNITS[unit]) then
+        settings[#settings + 1] = { name = L["Mirror Portrait"], kind = LEM.SettingType.Checkbox, default = true,
+            desc = L["Turns the portrait to face the bars. Off: it faces the way the game draws it."],
+            get = function() local u = GetUnitDb(unit); return not (u and u.mirrorPortrait == false) end,
+            set = function(_, value)
+                local u = GetUnitDb(unit)
+                if not u then return end
+                if value then u.mirrorPortrait = nil else u.mirrorPortrait = false end
+                local f = frames[unit]
+                if f then UF.Redraw(f) end
+            end,
+            hidden = function()
+                local f = frames[unit]
+                return not (f and UF.LayoutMirrored(f) and PortraitMode(f) ~= "none")
+            end }
     end
     if unit == "player" then
         settings[#settings + 1] = { name = L["Five-Second Rule"], kind = LEM.SettingType.Checkbox, default = false,
@@ -7038,7 +7580,7 @@ local function BuildSettings(unit)
     -- ns.SplitFrameItems)
     local frameItems = settings
     local Section
-    Section, settings = EditSections()
+    Section, settings = ns.EditSections()
     local sizeItems, textItems, behaviourItems = ns.SplitFrameItems(frameItems)
     Section("Size", sizeItems)
     Section("Text", textItems)
@@ -7094,10 +7636,14 @@ local function BuildSettings(unit)
             desc = L["In a fight, the border and portrait pulse red. With aggro, the threat colour shows instead."],
             get = function() return UF.GlowOn(unit, "combatGlow") end, set = set("combatGlow") }
     end
-    -- (Av) Forever Style: your own name box in your class colour, as the target's and party's (off)
-    if unit == "player" then
+    -- Forever Style: your own name box in your class colour, as the target's and party's (off).
+    -- Target, focus and their targets: a player's name box in the class colour even with Class
+    -- Colours off, so Tint Health can start the bar from green (off: the name box follows Class Colours)
+    if unit == "player" or unit == "target" or unit == "focus" or unit == "targettarget" or unit == "focustarget" then
         lookItems[#lookItems + 1] = { name = L["Class Colour Name Box"], kind = LEM.SettingType.Checkbox, default = false,
-            desc = L["Your name box in your class colour, as on the target and party frames. In a fight, Combat Glow's red shows instead."],
+            desc = unit == "player"
+                and L["Your name box in your class colour, as on the target and party frames. In a fight, Combat Glow's red shows instead."]
+                or L["Shows a player's name box in their class colour, even with Class Colours off."],
             hidden = function() return not onPlate() end,
             get = function() local u = GetUnitDb(unit); return u and u.nameBoxClass or false end, set = set("nameBoxClass") }
     end
@@ -7208,6 +7754,12 @@ local function BuildSettings(unit)
             UF.CastCenterSetting(function() return GetUnitDb(unit) end, set("castCenter"), noCast),
             UF.CastGlowSetting(function() return GetUnitDb(unit) end, set("castGlow"), noCast),
         }
+        -- Kick Ready: enemy casts only, so the frames that show enemies
+        if unit == "target" or unit == "focus" then
+            castItems[#castItems + 1] = UF.KickReadySetting(
+                function(key) local u = GetUnitDb(unit); return u and u[key] end,
+                function(layoutName, key, value) set(key)(layoutName, value) end, noCast)
+        end
         if unit == "player" then
             -- the FlareUI Player Cast Bar's extras, on the bar on the player frame too
             local function flag(key, default)
@@ -7263,40 +7815,38 @@ local function BuildSettings(unit)
               generator = Corner("debuffs", "buffs"), get = get("debuffs"), set = SetPlace("debuffs", "buffs") },
             { name = L["Buff Size"], kind = LEM.SettingType.Slider, default = defaults.auraSize or 22, minValue = 8, maxValue = 48, valueStep = 1,
               get = function() return ns.AuraSize(GetUnitDb(unit), false, defaults.auraSize or 22) end, set = set("buffSize") },
-            { name = L["Max Buffs"], kind = LEM.SettingType.Slider, default = UF.AuraAmountDefault(unit),
+            ns.WithLiveMax({ name = L["Max Buffs"], kind = LEM.SettingType.Slider, default = UF.AuraAmountDefault(unit),
               minValue = UF.AURA_AMOUNT.min, maxValue = UF.AURA_AMOUNT.max, valueStep = 1,
+              liveMax = function() return UF.AuraAmountMax(unit, false) end,
               get = function() return UF.AuraAmount(GetUnitDb(unit), false, unit) end, set = set("buffAmount"),
-              desc = L["How many buffs show. They take as many rows as they need."] },
+              desc = L["How many buffs show. They take as many rows as they need."] }),
+            UF.PerRowSetting(unit, false),
             { name = L["Debuff Size"], kind = LEM.SettingType.Slider, default = defaults.auraSize or 22, minValue = 8, maxValue = 48, valueStep = 1,
               get = function() return ns.AuraSize(GetUnitDb(unit), true, defaults.auraSize or 22) end, set = set("debuffSize") },
-            { name = L["Max Debuffs"], kind = LEM.SettingType.Slider, default = UF.AuraAmountDefault(unit),
+            ns.WithLiveMax({ name = L["Max Debuffs"], kind = LEM.SettingType.Slider, default = UF.AuraAmountDefault(unit),
               minValue = UF.AURA_AMOUNT.min, maxValue = UF.AURA_AMOUNT.max, valueStep = 1,
+              liveMax = function() return UF.AuraAmountMax(unit, true) end,
               get = function() return UF.AuraAmount(GetUnitDb(unit), true, unit) end, set = set("debuffAmount"),
-              desc = L["How many debuffs show. They take as many rows as they need."] },
+              desc = L["How many debuffs show. They take as many rows as they need."] }),
+            UF.PerRowSetting(unit, true),
         }
         table.insert(auraItems, 3, UF.HideBuffsSetting("OFF",
             function() local u = GetUnitDb(unit); return u and u.hideBuffs or "OFF" end, set("hideBuffs")))
-        -- the player: Only My Buffs, after the sizes, and the party frames' Dispel Highlight
+        table.insert(auraItems, 4, UF.HideDebuffsSetting("OFF",
+            function() local u = GetUnitDb(unit); return u and u.hideDebuffs or "OFF" end, set("hideDebuffs")))
+        -- the player: Only My Buffs, after the sizes
         if unit == "player" then
             auraItems[#auraItems + 1] = { name = L["Only My Buffs"], kind = LEM.SettingType.Checkbox, default = false,
                 get = function() local u = GetUnitDb(unit); return u and u.onlyMyBuffs or false end, set = set("onlyMyBuffs"),
                 desc = L["Only the buffs you cast on yourself."] }
             auraItems[#auraItems + 1] = { name = L["Weapon Enchants"], search = L["Show Weapon Enchants"], kind = LEM.SettingType.Checkbox, default = true,
                 get = function() local u = GetUnitDb(unit); return not (u and u.showEnchants == false) end, set = set("showEnchants"),
-                desc = L["Poisons, sharpening stones, oils and shaman weapon spells, at the start of the buffs. They follow Hide Buffs too."] }
-            auraItems[#auraItems + 1] = { name = L["Dispel Highlight"], kind = LEM.SettingType.Dropdown, default = "off",
-                values = { { text = L["Off"], value = "off", isRadio = true }, { text = L["Dispellable by Me"], value = "mine", isRadio = true },
-                           { text = L["Dispellable by the Group"], value = "all", isRadio = true } },
-                desc = L["A dispellable debuff on you makes the frame's border pulse in its type's colour. In the ring styles the portrait's ring pulses too."],
-                get = function() local u = GetUnitDb(unit); return u and u.dispelHighlight or "off" end, set = set("dispelHighlight") }
+                desc = L["Poisons, sharpening stones, oils and shaman weapon spells, at the start of the buffs. They follow Filter Buffs too."] }
         end
-        -- target and focus: the same Dispel Highlight, for a friendly unit you dispel (off)
-        if unit == "target" or unit == "focus" then
-            auraItems[#auraItems + 1] = { name = L["Dispel Highlight"], kind = LEM.SettingType.Dropdown, default = "off",
-                values = { { text = L["Off"], value = "off", isRadio = true }, { text = L["Dispellable by Me"], value = "mine", isRadio = true },
-                           { text = L["Dispellable by the Group"], value = "all", isRadio = true } },
-                desc = L["A dispellable debuff on a friendly unit makes the frame's border pulse in its type's colour."],
-                get = function() local u = GetUnitDb(unit); return u and u.dispelHighlight or "off" end, set = set("dispelHighlight") }
+        -- the player, and target and focus for a friendly unit you dispel: the party frames' Dispel Highlight (off)
+        if (unit == "player" or unit == "target" or unit == "focus") and ns.PartyFrames and ns.PartyFrames.DispelHighlightSetting then
+            auraItems[#auraItems + 1] = ns.PartyFrames.DispelHighlightSetting("off",
+                function() local u = GetUnitDb(unit); return u and u.dispelHighlight end, set("dispelHighlight"))
         end
         -- every debuff on yourself is yours to see: other units only (not the pet: you almost never
         -- debuff your own pet, so it would only empty the list)
@@ -7350,7 +7900,7 @@ function UF.CopyLookToAll(fromUnit)
             for _, key in ipairs(UF.LOOK_KEYS) do target[key] = from[key] end
         end
     end
-    -- (raid sizes with their own copy of a look key read it first: drop it, or 11-25 keeps the old look)
+    -- (raid sizes with their own copy of a look key read it first: drop it, or the size keeps its old look)
     local sizes = GetDb().raid and GetDb().raid.sizes
     for _, own in pairs(sizes or {}) do
         for _, key in ipairs(UF.LOOK_KEYS) do own[key] = nil end
@@ -7387,7 +7937,7 @@ end
 
 local function RegisterEditMode(f)
     LEM:AddFrame(f, OnFrameMoved, DEFAULT_POSITIONS[f.fuiUnit], "FlareUI " .. UNITS[f.fuiUnit].label)
-    LEM:AddFrameSettings(f, BuildSettings(f.fuiUnit))
+    LEM:AddFrameSettings(f, function() return BuildSettings(f.fuiUnit) end)
     -- Copy Look to All Frames, beside Reset Settings (after a yes)
     if LEM.AddFrameSettingsButtons then
         local unit = f.fuiUnit
@@ -7406,7 +7956,7 @@ UF.Kit = {
     -- Background Opacity's bar background and its Edit Mode slider
     Border = function(name) return ns.UFRing and ns.UFRing.Border(name) or name end,
     NoBorderOptions = function() return ns.UFRing and ns.UFRing.PlateOn() or false end,
-    BAR_BG_OPACITY = UF.BAR_BG_OPACITY, SetBarBackground = UF.SetBarBackground, BgOpacitySetting = UF.BgOpacitySetting, PlatePowerSetting = UF.PlatePowerSetting, SmoothBarsSetting = UF.SmoothBarsSetting, BarEdgeGlowSetting = UF.BarEdgeGlowSetting, DamageTrailSetting = UF.DamageTrailSetting, DamageTrailOn = UF.DamageTrailOn, HideBuffsSetting = UF.HideBuffsSetting, ClassColorSetting = UF.ClassColorSetting, ValuesOnHover = UF.ValuesOnHover, ValuesOnHoverSetting = UF.ValuesOnHoverSetting,
+    BAR_BG_OPACITY = UF.BAR_BG_OPACITY, SetBarBackground = UF.SetBarBackground, BgOpacitySetting = UF.BgOpacitySetting, PlatePowerSetting = UF.PlatePowerSetting, SmoothBarsSetting = UF.SmoothBarsSetting, BarEdgeGlowSetting = UF.BarEdgeGlowSetting, DamageTrailSetting = UF.DamageTrailSetting, DamageTrailOn = UF.DamageTrailOn, HideBuffsSetting = UF.HideBuffsSetting, HideDebuffsSetting = UF.HideDebuffsSetting, ClassColorSetting = UF.ClassColorSetting, ValuesOnHover = UF.ValuesOnHover, ValuesOnHoverSetting = UF.ValuesOnHoverSetting, TwoLineSetting = UF.TwoLineSetting,
     HealthColorSetting = UF.HealthColorSetting, HealthBarColor = UF.HealthBarColor, HealthColorLive = UF.HealthColorLive, HealthColorMode = UF.HealthColorMode, SampleHealthColor = UF.SampleHealthColor,
     INSET = INSET, BG_OPACITY = BG_OPACITY, BACKDROP_FILE = BACKDROP_FILE,
     SEPARATOR_TEXTURE = SEPARATOR_TEXTURE, SEPARATOR_HEIGHT = SEPARATOR_HEIGHT, TEXT_INSET = TEXT_INSET,
@@ -7434,19 +7984,23 @@ UF.Kit = {
     IsDead = UF.IsDead, CreateShieldGlow = UF.CreateShieldGlow, PlaceShieldGlow = UF.PlaceShieldGlow,
     CreateDamageTrail = UF.CreateDamageTrail, PlaceDamageTrail = UF.PlaceDamageTrail, SetDamageTrail = UF.SetDamageTrail, SampleDamageTrail = UF.SampleDamageTrail,
     BarLook = UF.BarLook, BarLookUpdate = UF.BarLookUpdate, PowerEdgeAlpha = UF.PowerEdgeAlpha,
-    CreateOverAbsorb = UF.CreateOverAbsorb, PlaceOverAbsorb = UF.PlaceOverAbsorb, SetOverAbsorb = UF.SetOverAbsorb, SetShieldGlow = UF.SetShieldGlow, HideShieldGlow = UF.HideShieldGlow,
-    BuildTextureValues = BuildTextureValues, BuildBorderValues = BuildBorderValues, BuildAbsorbValues = BuildTextureValues, EditSections = EditSections,
+    PredictionArmed = UF.PredictionArmed, CreateOverAbsorb = UF.CreateOverAbsorb, PlaceOverAbsorb = UF.PlaceOverAbsorb, SetOverAbsorb = UF.SetOverAbsorb, SetShieldGlow = UF.SetShieldGlow, HideShieldGlow = UF.HideShieldGlow,
+    BuildTextureValues = BuildTextureValues, BuildBorderValues = BuildBorderValues, BuildAbsorbValues = BuildTextureValues,
+    EditSections = function() return ns.EditSections() end,   -- (Core.lua, looked up at call time)
     ThreatColor = ThreatColor, SetBorderGlow = UF.SetBorderGlow,
 }
 
-function UF:Refresh()
+-- login: the pass a frame after the start. The raid, boss and flag carrier frames lay themselves out again a
+-- frame after their own start: not a second time here (a raid refresh is 40 tiles, ~100 ms at a /reload).
+function UF:Refresh(login)
     if not self.initialized then return end
     if InCombatLockdown() then pendingLayout = "Refresh" return end
     pendingLayout = false
+    login = login == true
     -- one frame failing to lay out must not leave the others (or the cast bar) half-built
     local function guard(label, fn, ...)
         local ok, err = pcall(fn, ...)
-        if not ok then print("|cffff0000FlareUI UnitFrames:|r " .. label .. ": " .. tostring(err)) end
+        if not ok then ns.Print(label .. ": " .. tostring(err), true) end
     end
     for unit, f in pairs(frames) do
         guard(unit, function()
@@ -7462,8 +8016,9 @@ function UF:Refresh()
     if ns.Visibility and ns.Visibility.Refresh then guard("fading", function() ns.Visibility:Refresh() end) end
     -- the group frames and resource bars share the fonts, palette and class colours set here
     if ns.PartyFrames and ns.PartyFrames.initialized then guard("party frames", function() ns.PartyFrames:Refresh() end) end
-    if ns.RaidFrames and ns.RaidFrames.initialized then guard("raid frames", function() ns.RaidFrames:Refresh() end) end
-    if ns.BossFrames and ns.BossFrames.initialized then guard("boss frames", function() ns.BossFrames:Refresh() end) end
+    if not login and ns.RaidFrames and ns.RaidFrames.initialized then guard("raid frames", function() ns.RaidFrames:Refresh() end) end
+    if not login and ns.BossFrames and ns.BossFrames.initialized then guard("boss frames", function() ns.BossFrames:Refresh() end) end
+    if not login and ns.FlagCarriers and ns.FlagCarriers.initialized then guard("flag carriers", function() ns.FlagCarriers:Refresh() end) end
     if ns.ResourceBars and ns.ResourceBars.initialized then guard("resource bars", function() ns.ResourceBars:Refresh() end) end
     if playerCastHolder then
         guard("player cast bar", function()
@@ -7472,8 +8027,9 @@ function UF:Refresh()
             UpdateCastBar(playerCastHolder.Cast, IsCastEnabled(playerCastHolder.Cast))
         end)
     end
-    guard("player cast mode", UF.ApplyPlayerCastMode)
+    guard("player cast mode", UF.ApplyPlayerCastMode, login)
     guard("combat text", UF.CombatTextSync)
+    if self.initialized then guard("range check", UF.SyncRangeTicker) end
 end
 
 -- Show Player or Hide Player Frame while in party changed (Party frames' Edit Mode)
@@ -7486,11 +8042,18 @@ function UF:RefreshPartyHide()
 end
 
 function UF:PLAYER_REGEN_ENABLED()
-    if pendingLayout then UF.lastPendingWhy = pendingLayout self:Refresh() end
+    if pendingLayout then
+        UF.lastPendingWhy = pendingLayout
+        -- (the raid tiles' share of a held-back layout: a few a frame, RaidFrames.lua RF.QueueTile)
+        if ns.RaidFrames then ns.RaidFrames.sliceNext = true end
+        self:Refresh()
+    end
 end
 
 function UF:PLAYER_ENTERING_WORLD()
+    UF.plumberPetEntered = true
     for _, f in pairs(frames) do UpdateAll(f) end
+    if UF.plumberFace and not UF.plumberFood then UF.PlumberPetFood(UF.plumberFace) end
     if playerCastHolder then UpdateCastBar(playerCastHolder.Cast, IsCastEnabled(playerCastHolder.Cast)) end
 end
 
@@ -7558,19 +8121,19 @@ function UF:Init()
     if db.playerCastbar and db.playerCastbar.enabled then
         local holder = CreatePlayerCastBar()
         LEM:AddFrame(holder, OnFrameMoved, DEFAULT_POSITIONS.playercastbar, holder.editModeName)
-        LEM:AddFrameSettings(holder, BuildPlayerCastSettings())
+        LEM:AddFrameSettings(holder, function() return BuildPlayerCastSettings() end)
         -- also the Gamepad UI's bar (Forever has no GamepadPlayerCastingBarFrame)
         HardHide("PlayerCastingBarFrame")
     end
     -- only a first draw of a cast already running (Refresh draws it again): its error is reported
     -- but can't stop the frames' layout below
-    securecallfunction(UF.ApplyPlayerCastMode)
+    securecallfunction(UF.ApplyPlayerCastMode, true)
     HookExtras()
     if frames.player then InitFsrSpark(); UF.Gcd.Init() end
     self.initialized = true
     -- out of range fading on target, focus and pet (no event for their range); a new spellbook re-picks
     -- the spells it measures with
-    C_Timer.NewTicker(0.2, UF.UpdateFrameRanges)
+    UF.SyncRangeTicker()
     local spells = CreateFrame("Frame")
     spells:RegisterEvent("SPELLS_CHANGED")
     spells:SetScript("OnEvent", function() UF.rangeKnown = nil end)
@@ -7584,6 +8147,17 @@ function UF:Init()
     LEM:RegisterCallback("layout", function(layoutName)
         -- Forever Style's Scale, saved per layout (ProfileLayout.lua); in a fight LayoutFrame waits for its end
         local db = GetDb()
+        -- sizes first: on the plate its Scale sets the height after them
+        if db and db.layouts and ns.ApplyLayoutSizes then
+            for unit, f in pairs(frames) do
+                if ns.ApplyLayoutSizes(db.layouts, layoutName, unit .. ":", GetUnitDb(unit), UF.LAYOUT_SIZE_FIELDS) then
+                    LayoutFrame(f); UpdateAll(f)
+                end
+            end
+            if ns.ApplyLayoutSizes(db.layouts, layoutName, "playerCast:", GetPlayerCastDb(), UF.LAYOUT_SIZE_FIELDS) then
+                UF.RedrawPlayerCast()
+            end
+        end
         if db and db.layouts and ns.ApplyLayoutPlateScale and ns.UFRing and ns.UFRing.PlateOn() then
             for unit, f in pairs(frames) do
                 if ns.UFRing.PLATE_UNITS[unit] and ns.UFRing.Plate(f)
@@ -7621,8 +8195,25 @@ function UF:Init()
     self:RegisterEvent("PLAYER_ENTERING_WORLD")
     self:RegisterEvent("PORTRAITS_UPDATED")
 
-    self:Refresh()
-    C_Timer.After(0, function() self:Refresh() end)
+    -- (login: the raid, boss and flag carrier frames lay themselves out in their own Init. Modules start in no
+    -- fixed order: when the raid frames started first, a full Refresh here laid out every raid tile again in the
+    -- login frame, ~750 ms of FlareUI's load freeze, 12-16)
+    self:Refresh(true)
+    C_Timer.After(0, UF.SettleAfterLogin)
+end
+
+-- The frame after login: the spots and Visibility again (Edit Mode's layout and the fading may land after
+-- Init). Not a second full Refresh: that laid every frame out again for ~58 ms of the second-worst load
+-- frame (12-16), and PLAYER_ENTERING_WORLD redraws their values anyway. A layout change calls LayoutFrame
+-- itself (the "layout" callback), a setting change Refresh.
+function UF.SettleAfterLogin()
+    if InCombatLockdown() then pendingLayout = "Refresh" return end
+    for _, f in pairs(frames) do
+        pcall(ApplyPosition, f)
+        pcall(ApplyVisibility, f)
+        pcall(AttachExtras, f)
+    end
+    if ns.Visibility and ns.Visibility.Refresh then pcall(ns.Visibility.Refresh, ns.Visibility) end
 end
 
 --------------------------------------------------
@@ -7630,7 +8221,7 @@ end
 -- For addons that put something on a unit frame's portrait (MiniAuras: CC and defensive icons over
 -- the portrait; it attaches to Blizzard's portraits, which FlareUI hides). Read-only lookups.
 --------------------------------------------------
--- Portrait callbacks (Verubato, MiniAuras issue #24: resize its icons without a reload). A frame's
+-- Portrait callbacks (MiniAuras resizes its icons without a reload). A frame's
 -- portrait is watched from its first layout: a new size, shown or hidden, or a new mask (a style change)
 -- calls every callback once, on the next frame, with (unit, portrait, mask). Several changes in one
 -- layout: one call.

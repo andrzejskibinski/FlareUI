@@ -45,7 +45,7 @@ bagIcon.CloseMenu, bagIcon.IsMenuOpen = bagIcon.OpenMenu, function() return true
 local bagRouter = env.CreateFrame("Button", nil, bagWindow)
 bagRouter.routeToSibling = "PortraitButton"
 bagRouter:SetScript("OnMouseDown", bagPress)
--- (11-29, #229) full-screen panels: never movable, a saved spot is forgotten, a broken one is pinned again
+-- full-screen panels: never movable, a saved spot is forgotten, a broken one is pinned again
 local barber = env.CreateFrame("Frame", "BarberShopFrame")
 barber:SetPoint("TOPLEFT", env.UIParent, "BOTTOMLEFT", 10, 900)
 barber.userPlaced = true
@@ -141,18 +141,20 @@ barber:SetPoint("CENTER")
 barber:Hide()
 barber:Show()
 assert(barber:GetNumPoints() == 2, "Each show pins a broken barber window again")
--- (11-25) TradeSkillMaster parks Blizzard's window off the screen: that one isn't kept on it
+-- TradeSkillMaster parks Blizzard's window off the screen: that one isn't kept on it
 do
     local loaded, Frame = env.C_AddOns.IsAddOnLoaded, getmetatable(env.UIParent)
     local clamp, set = {}, Frame.SetClampedToScreen
     function Frame:SetClampedToScreen(on) clamp[self:GetName() or self] = on end
     env.CreateFrame("Frame", "ProfessionsFrame", env.UIParent)
     env.CreateFrame("Frame", "FriendsFrame", env.UIParent)
+    env.CreateFrame("Frame", "MailFrame", env.UIParent)   -- TSM 4.15.12 parks the mail window too
+    env.UIPanelWindows.MailFrame = {}
     env.UIPanelWindows.ProfessionsFrame, env.UIPanelWindows.FriendsFrame = {}, {}
     env.C_AddOns.IsAddOnLoaded = function(name) return name == "TradeSkillMaster" or loaded(name) end
     ui:emit("ADDON_LOADED", "Blizzard_Professions")
     ui:flushTimers()
-    assert(clamp.ProfessionsFrame == false and clamp.FriendsFrame == true)
+    assert(clamp.ProfessionsFrame == false and clamp.MailFrame == false and clamp.FriendsFrame == true)
     env.C_AddOns.IsAddOnLoaded, Frame.SetClampedToScreen = loaded, set
 end
 local title = book.TitleContainer
@@ -187,6 +189,25 @@ way("elwynn forest 42.5, 60")
 assert(pin[1] == 1429 and pin[2] == 0.425 and pin[3] == 0.6 and tracked)
 way("20 30")
 assert(pin[2] == 0.2 and pin[3] == 0.3)
+-- (KushGene) TomTom's forms: decimal commas, a comma between, a note after the numbers
+way("70,0 51,5")
+assert(pin[2] == 0.7 and pin[3] == 0.515, "decimal commas")
+way("elwynn forest 42,5 60,25 Goldshire Inn")
+assert(pin[1] == 1429 and pin[2] == 0.425 and pin[3] == 0.6025, "zone, decimal commas and a note")
+way("33.5 44.5 Hogger")
+assert(pin[2] == 0.335 and pin[3] == 0.445, "a note after the numbers")
+do
+    local P = ns.Tweaks.ParseWay
+    local z, x, y = P("70,51")
+    assert(z == nil and x == 70 and y == 51, "a comma between whole numbers still splits them")
+    z, x, y = P("70.5,51.2")
+    assert(x == 70.5 and y == 51.2)
+    z, x, y = P("70, 51")
+    assert(x == 70 and y == 51)
+    z, x, y = P("#1429 40 50")
+    assert(z == "#1429" and x == 40 and y == 50)
+    assert(P("hello") == nil and select(2, P("hello")) == nil)
+end
 local oldPin = pin
 way("#5 20 40")
 assert(pin == oldPin and notes[#notes]:find("not allowed", 1, true))
@@ -198,7 +219,7 @@ areaLabel.Name:SetText("Élwynn Forest")
 assert(ns.Tweaks.zoneLevelLine:GetText() == "|cff00ff00(1-10)|r")
 areaLabel.Name:SetText("Continent")
 assert(ns.Tweaks.zoneLevelLine:GetText() == "")
--- (bron7 12-01) a zone's own map: its name and range in the label's place while nothing is pointed at
+-- a zone's own map: its name and range in the label's place while nothing is pointed at
 do
     local here = ns.Tweaks.zoneHereLine
     assert(here:GetText() == "", "a continent map: nothing")
@@ -215,6 +236,18 @@ do
     function map:GetMapID() return 1 end
     ns.Tweaks.UpdateZoneHere()
 end
+-- OpenMap replaces the world map's area label with its own stitched zone levels: InitZoneLevels yields
+do
+    local savedLine, savedHere = ns.Tweaks.zoneLevelLine, ns.Tweaks.zoneHereLine
+    local loaded = env.C_AddOns.IsAddOnLoaded
+    ns.Tweaks.zoneLevelLine, ns.Tweaks.zoneHereLine = nil, nil
+    env.C_AddOns.IsAddOnLoaded = function(name) return name == "OpenMap" or loaded(name) end
+    ns.Tweaks.InitZoneLevels()
+    assert(ns.Tweaks.zoneLevelLine == nil and ns.Tweaks.zoneHereLine == nil,
+        "InitZoneLevels must yield when OpenMap is loaded")
+    env.C_AddOns.IsAddOnLoaded = loaded
+    ns.Tweaks.zoneLevelLine, ns.Tweaks.zoneHereLine = savedLine, savedHere
+end
 
 env.MerchantFrame_UpdateMerchantInfo()
 assert(item.desaturated and item.tint[1] == 0.6)
@@ -222,6 +255,37 @@ merchant.selectedTab = 2
 env.MerchantFrame_UpdateBuybackInfo()
 assert(not item.desaturated)
 merchant.selectedTab = 1
+-- Gray Out Known Items asks the tooltip once per item link while the vendor is open; learning
+-- something, a bag change or the vendor closing asks again
+do
+    local T, reads, tooltip = ns.Tweaks, 0, env.C_TooltipInfo.GetMerchantItem
+    local lines = { { leftText = env.ITEM_SPELL_KNOWN } }
+    env.C_TooltipInfo.GetMerchantItem = function() reads = reads + 1; return lines and { lines = lines } end
+    env.GetMerchantItemLink = function(index) return "item:" .. index end
+    ui:emit("MERCHANT_SHOW")
+    assert(T.knownCacheFrame:IsEventRegistered("SPELLS_CHANGED"), "vendor open: listening for learning")
+    env.MerchantFrame_UpdateMerchantInfo()
+    env.MerchantFrame_UpdateMerchantInfo()
+    assert(reads == 1 and item.desaturated, "the second update reuses the answer")
+    lines = {}
+    ui:emit("SPELLS_CHANGED")
+    env.MerchantFrame_UpdateMerchantInfo()
+    assert(reads == 2 and not item.desaturated, "learning something asks again")
+    lines = { { leftText = env.ITEM_SPELL_KNOWN } }
+    ui:emit("BAG_UPDATE_DELAYED")
+    env.MerchantFrame_UpdateMerchantInfo()
+    assert(reads == 3 and item.desaturated, "a bag change asks again")
+    lines = nil
+    ui:emit("GET_ITEM_INFO_RECEIVED")
+    env.MerchantFrame_UpdateMerchantInfo()
+    env.MerchantFrame_UpdateMerchantInfo()
+    assert(reads == 5 and not item.desaturated, "no tooltip yet: never kept")
+    ui:emit("MERCHANT_CLOSED")
+    assert(not T.knownCacheFrame:IsEventRegistered("SPELLS_CHANGED") and next(T.knownCache) == nil, "closed: emptied, quiet")
+    env.C_TooltipInfo.GetMerchantItem, env.GetMerchantItemLink = tooltip, nil
+    env.MerchantFrame_UpdateMerchantInfo()
+    assert(item.desaturated)
+end
 env.MerchantItemButton_OnModifiedClick(item)
 assert(split.owner ~= item and split.maxStack == 12, "Stock and compatible bag space cap the amount")
 local stack = assert(ui:find(function(f) return f:GetParent() == split and f:GetText() == "Stack" end))
@@ -244,7 +308,7 @@ ui:emit("MERCHANT_CLOSED")
 assert(#buys == 4 and progress:GetText() == "Purchase stopped: 0 of 12 bought.")
 split:Hide()
 assert(not stack:IsShown() and not max:IsShown())
--- (11-24) a bag's title only drags; its menu is never opened or closed from here, and Blizzard's button and icon keep
+-- a bag's title only drags; its menu is never opened or closed from here, and Blizzard's button and icon keep
 -- their own scripts
 local bagTitle = bagWindow.TitleContainer
 assert(not bagRouter:IsMouseEnabled() and bagTitle:IsMouseEnabled() and bagRouter:GetScript("OnMouseDown") == bagPress)
@@ -254,8 +318,24 @@ bagTitle:RunScript("OnMouseDown", "LeftButton")
 bagTitle:RunScript("OnDragStart", "LeftButton")
 assert(bagWindow.moving)
 ui.leftDown = false
+bagWindow.left, bagWindow.top, bagWindow.bottom = 900.4, 600, 199.6
 bagTitle:RunScript("OnMouseUp", "LeftButton")
 assert(not bagWindow.moving)
+-- a bag window is held by its bottom left, so a taller bag grows up
+local bagStore = db.frames.ContainerFrame1
+assert(bagStore.point == "BOTTOMLEFT" and bagStore.x == 900 and bagStore.y == 200)
+bagStore.point, bagStore.y = "TOPLEFT", 600   -- a spot saved before 12-07: converted once, where it is now
+bagWindow:SetHeight(400)
+bagWindow:Hide()
+bagWindow:Show()
+local bp, _, _, bx, by = bagWindow:GetPoint()
+assert(bagStore.point == "BOTTOMLEFT" and bagStore.y == 200 and bp == "BOTTOMLEFT" and bx == 900 and by == 200)
+bagWindow.bottom = nil
+ui.control = true
+bagWindow:RunScript("OnMouseWheel", 1)
+ui.control = false
+bp, _, _, bx, by = bagWindow:GetPoint()
+assert(bp == "BOTTOMLEFT" and bagStore.point == "BOTTOMLEFT", "scaling keeps the bottom left")
 bagTitle:RunScript("OnMouseUp", "RightButton")
 bagIcon.mouseOver = true
 bagIcon:RunScript("OnMouseUp", "RightButton")

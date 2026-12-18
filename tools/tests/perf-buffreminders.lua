@@ -10,7 +10,10 @@ local edit = { SettingType = { Dropdown = 1, Slider = 2, Checkbox = 3, Expander 
 function edit:IsInEditMode() return false end
 function edit:GetActiveLayoutName() return "Modern" end
 function edit:AddFrame(frame, moved) frame.moved = moved end
-function edit:AddFrameSettings(frame, rows) frame.settings = rows end
+function edit:AddFrameSettings(frame, rows)
+    if type(rows) == "function" then rows = rows(frame) end -- builders, as the library builds them
+    frame.settings = rows
+end
 function edit:RegisterCallback(event, callback) self.callbacks[event] = callback end
 function edit:Defer() return false end
 function edit:RefreshFrameSettings() end
@@ -127,6 +130,9 @@ ui.time = 100
 ui:load("Core.lua", ns)
 local db = { group = "all", before = 2, extras = "shadowProt", durability = false }
 ns.db = { profile = { auras = { enabled = true, reminders = true, reminder = db } }, global = {} }
+-- (Modules/Chat.lua: the one player of every alert sound)
+ns.ALERT_SOUNDS = { raidwarning = "RAID_WARNING", alarm = "ALARM_CLOCK_WARNING_3", whisper = "TELL_MESSAGE" }
+ns.PlayAlertSound = function(pick) ns.lastAlert = pick; if ui.env.PlaySound then ui.env.PlaySound(pick, "Master") end end
 ui:load("Modules/BuffReminders.lua", ns)
 local br = ns.BuffReminders
 assert(br:ShouldLoad())
@@ -161,7 +167,7 @@ local units = readUnits()
 assert(units.raid5 and not units.raid6 and not units.raid1, "only raid5 read again")
 assert(rosterReads == 1 and reachReads.raid40 == 1, "roster and reach still asked once in the pass")
 local fort = assert(iconFor("fortitude"))
-assert(fort.count:GetText() == "1/40" and fort:GetAttribute("unit") == "raid5")
+assert(fort.count:GetText() == "1/40" and fort:GetAttribute("*unit*") == "raid5")
 
 -- the player's aura changed: raid1 is the same player, so both tokens are read again
 reset()

@@ -45,9 +45,27 @@ local GROUPS = { "top", "combat", "map", "interface", "bottom" }
 -- FlareUI's version starts with it, until the player has opened the row's page once (db.global.newSeen).
 -- Filled by tools/newtags.js on each release.
 Settings.NEW = {
-    ["np.font.cc"] = "7.2",
-    ["np.softAlpha"] = "7.2",
-    ["np.softScale"] = "7.2",
+    ["ab.buttonEffects"] = "7.3",
+    ["ab.buttonTextShow"] = "7.3",
+    ["ab.cooldownFlash"] = "7.3",
+    ["ab.font.cooldown"] = "7.3",
+    ["ab.spells"] = "7.3",
+    ["ab.xpRestStyle"] = "7.3",
+    ["bl.font.lootWindow"] = "7.3",
+    ["br.supplyMin"] = "7.3",
+    ["cdm.cooldownFlash"] = "7.3",
+    ["ch.sounds"] = "7.3",
+    ["np.classIcon"] = "7.3",
+    ["qt.questLevelNpc"] = "7.3",
+    ["qt.questLevelWindow"] = "7.3",
+    ["np.font.auras"] = "7.3",
+    ["qol.charEnchants"] = "7.3",
+    ["qol.font.scrollingText"] = "7.3",
+    ["qol.moveLootToasts"] = "7.3",
+    ["qol.moveObjectives"] = "7.3",
+    ["qol.plateLevel"] = "7.3",
+    ["qol.scrollingText"] = "7.3",
+    ["qt.completeSound"] = "7.3",
 }
 
 --------------------------------------------------
@@ -310,9 +328,9 @@ Settings.GAMEPAD_OFF = {
     ["bl.bagView"] = true,
     ["bl.bankColumns"] = true, ["bl.bankGaps"] = true, ["bl.bankTight"] = true,
     ["dm.chatTab"] = true, ["dm.chatTabIgnoreFade"] = true, ["tt.mouseover"] = true,
-    ["qol.autoAcceptQuests"] = true, ["qol.autoTurnInQuests"] = true, ["qol.mailBook"] = true,
+    ["qt.autoAcceptQuests"] = true, ["qt.autoTurnInQuests"] = true, ["qol.mailBook"] = true,
     ["qol.bulkBuy"] = true, ["qol.merchantWide"] = true, ["qol.fishCast"] = true, ["qol.cameraZoomSpeed"] = true,
-    ["qol.move"] = true,
+    ["qol.move"] = true, ["qol.skipGossip"] = true, ["qol.taxiMap"] = true,
 }
 function Settings:GamepadOff(row)
     if not row then return false end
@@ -416,7 +434,7 @@ function Row:ResetValue()
     if key == 'ch.channelNames' then return D('chat.channelNames') or (D('chat.shortChannels') and 'number' or 'full') end
     if key == 'qol.uiScale' then return 'blizzard' end
     if key == 'qol.uiScaleCustom' then return 100 end
-    if key == 'tt.healthBar' then return D('tooltips.hideHealthBar') and 'off' or (D('tooltips.healthBarPlace') == 'inside' and 'inside' or 'below') end
+    if key == 'tt.healthBar' then return D('tooltips.hideHealthBar') and 'off' or ((D('tooltips.healthBarPlace') == 'inside' and 'inside' or 'below') .. (D('tooltips.healthBarNumbers') and ',numbers' or '')) end
     if key == 'tt.classNames' then return D('tooltips.nameColor') == 'class' end
     local hide = ({['ch.social']='chat.socialHide',['ch.channels']='chat.channelHide',['ch.menu']='chat.menuHide'})[key]
     if hide then return not D(hide) end
@@ -474,8 +492,13 @@ end
 -- every background opacity, in steps of 1%
 -- The alert sounds (Whisper Sound, Buff Reminders' Sound): one played on its own, for the dropdowns'
 -- speaker buttons (Panel.lua, row.soundPreview)
-Settings.ALERT_SOUNDS = { raidwarning = "RAID_WARNING", alarm = "ALARM_CLOCK_WARNING_3", whisper = "TELL_MESSAGE" }
+-- Ping, Toast and Invite sit between the quiet Whisper and the loud Raid Warning; Boss
+-- Whisper and Ready Check are for Pull Warning Sound
+Settings.ALERT_SOUNDS = { raidwarning = "RAID_WARNING", alarm = "ALARM_CLOCK_WARNING_3", whisper = "TELL_MESSAGE",
+    toast = "UI_BNET_TOAST", ping = "MAP_PING", invite = "IG_PLAYER_INVITE",
+    bosswhisper = "RAID_BOSS_EMOTE_WARNING", readycheck = "READY_CHECK" }
 function Settings:PlayAlertSound(value)
+    if ns.PlayAlertSound then return ns.PlayAlertSound(value) end   -- (Modules/Chat.lua: heard past a mute)
     local kit = self.ALERT_SOUNDS[value]
     local id = kit and SOUNDKIT and SOUNDKIT[kit]
     if id then PlaySound(id, "Master") end
@@ -683,6 +706,9 @@ local SYNONYMS = {
     color = { "colour" }, colour = { "color" }, colors = { "colour" }, hover = { "mouseover" },
     mouse = { "mouseover" }, castbar = { "cast bar" }, buff = { "aura" }, debuff = { "aura" },
     hp = { "health" }, mana = { "power" }, combo = { "combo point" }, ping = { "marker" },
+    -- US spellings find the British labels
+    center = { "centre" }, centered = { "centre" }, gray = { "grey" }, behavior = { "behaviour" },
+    favorite = { "favourite" }, favorites = { "favourite" }, armor = { "armour" },
 }
 
 -- One typed word as the patterns that may find it: itself, its singular, its other words. Each must
@@ -740,23 +766,57 @@ local function PlaceResult(module, label, tabKey, sectionKey)
     return row
 end
 
--- Rows and Edit Mode stubs whose text holds every word, tabs and sections first; within those,
--- rows whose own name holds every word come before rows found by their description
+-- The slash commands, one list for About's card and the chat help (Launcher.lua): the about.commands
+-- text, one command per line, its commands in backticks first and then what it does.
+-- Returns { { commands = "/kb or /fui kb", first = "/kb", text = "Quick Keybind Mode: ..." }, ... }
+function Settings:SlashCommands()
+    local list = {}
+    for line in ((self:Text("about.commands", "text", true) or "") .. "\n"):gmatch("([^\n]*)\n") do
+        local commands, text = line:match("^%s*(`.*`)%s+([^`]*)$")
+        if commands then
+            list[#list + 1] = { commands = commands:gsub("`", ""), first = commands:match("`([^`]+)`"), text = text }
+        end
+    end
+    return list
+end
+
+-- A slash command as a search result: its line, and Open goes to the About page that lists it
+local function CommandResult(command)
+    local row = PlaceResult(Settings.modules.about, command.commands, nil, nil)
+    row.key = "cmd:" .. command.first
+    function row:Description() return command.text end
+    return row
+end
+
+-- Page names first, then tabs and sections, then rows and Edit Mode stubs whose text holds every word;
+-- within those, rows whose own name holds every word come before rows found by their description
 function Settings:Search(text)
     local words = {}
     for word in self:Fold(text):gmatch("%S+") do words[#words + 1] = WordPatterns(word) end
     local results = {}
     if #words == 0 then return results end
-    local places, strong, weak = {}, {}, {}
+    local pages, places, strong, weak = {}, {}, {}, {}
     for _, key in ipairs(self.order) do
         local module = self.modules[key]
         local moduleTitle = self:Fold(module:Title() or "")
+        -- a page name links its page
+        if moduleTitle ~= "" and AllWords(moduleTitle, words) then
+            pages[#pages + 1] = PlaceResult(module, module:Title(), nil, nil)
+        end
+        -- the slash commands on About (a text row, never searched itself)
+        if key == "about" then
+            for _, command in ipairs(self:SlashCommands()) do
+                local found = self:Fold(command.commands .. " " .. command.text)
+                if AllWords(found, words) then strong[#strong + 1] = CommandResult(command) end
+            end
+        end
         -- the module's tabs and section titles
         if module.tabs then
             local names = self:ModuleText(key, "tabs") or {}
             for i, tab in ipairs(module.tabs) do
                 local name = tab.label or names[i]
-                if name and AllWords(self:Fold(name), words) then
+                -- (the first tabs once called Settings are still found by that word)
+                if name and AllWords(self:Fold(name .. (tab.key == "settings" and " settings" or "")), words) then
                     places[#places + 1] = PlaceResult(module, name, tab.key, nil)
                 end
             end
@@ -780,7 +840,7 @@ function Settings:Search(text)
             end
         end
     end
-    for _, list in ipairs({ places, strong, weak }) do
+    for _, list in ipairs({ pages, places, strong, weak }) do
         for _, row in ipairs(list) do results[#results + 1] = row end
     end
     return results
@@ -869,19 +929,42 @@ local function CopyKeyForSetting(moduleKey, name)
         end
         labelKeys[moduleKey] = map
     end
-    return map[name:lower()]
+    local lower = name:lower()
+    if map[lower] then return map[lower] end
+    -- the shared Fading rows (Visibility.lua) on every frame: the action bars' entries, for a module with none
+    -- of its own (the speed and opacity rows carry their own text in the dialog)
+    for _, shared in ipairs(Settings.SHARED_FADING_KEYS) do
+        local label = Settings:Text(shared, "label", true)
+        if label and label:lower() == lower then return shared end
+    end
+    return nil
 end
+Settings.SHARED_FADING_KEYS = { "ab.bar.show", "ab.bar.group" }
 
 local EditRow = setmetatable({}, { __index = Row })
 EditRow.__index = EditRow
 function EditRow:Label() return self.name end
+-- the dialog's own hover text first: a copy entry found by label may belong to another frame
 function EditRow:Description()
+    local own = self.setting and self.setting.desc
+    if type(own) == "string" and own ~= "" then return own end
     return self.copyKey and Settings:Text(self.copyKey, "desc") or nil
 end
+-- the copy entry's search words (the row's own key is an "em:" stub with none)
+function EditRow:SearchText()
+    if not self.searchText then
+        local parts = { self:Label() or "", self:Description() or "", self:Tip() or "" }
+        for _, tag in ipairs(self.copyKey and Settings:Text(self.copyKey, "tags") or {}) do parts[#parts + 1] = tag end
+        self.searchText = Settings:Fold(table.concat(parts, " "))
+    end
+    return self.searchText
+end
 function EditRow:Tip() return self.copyKey and Settings:Text(self.copyKey, "tip") or nil end
--- a setting its dialog hides right now (Fade Speed on a frame that's always shown) isn't listed
+-- a setting its dialog hides right now (Fade Speed on a frame that's always shown) isn't listed;
+-- one only folded away in a closed section is (the result opens that section)
 function EditRow:IsHidden()
-    local hidden = self.setting and self.setting.hidden
+    local setting = self.setting
+    local hidden = setting and (setting.inSection and setting.ownHidden or not setting.inSection and setting.hidden)
     if type(hidden) == "function" then
         local ok, result = pcall(hidden, LEM.GetActiveLayoutName and LEM:GetActiveLayoutName())
         return ok and result and true or false
@@ -1011,7 +1094,7 @@ function Settings:BindingAccessors(action)
         get = function() return GetBindingKey(action) or "" end,
         set = function(key)
             if InCombatLockdown() then
-                print("|cffff9900FlareUI:|r " .. L["key bindings can't change during a fight."])
+                ns.Print(L["Key bindings can't change during a fight."])
                 return
             end
             local function Apply()

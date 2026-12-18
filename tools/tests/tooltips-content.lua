@@ -137,6 +137,37 @@ ui.world = true
 env.GameTooltip_SetDefaultAnchor(tip, world)
 assert(tip.anchorType and tip.anchorType[1] == "ANCHOR_CURSOR_RIGHT" and tip.anchorType[2] == 6 and tip.anchorType[3] == -4)
 assert(tip:GetNumPoints() == 0, "a mouseover tooltip drops the HUD box point, or it hangs off both and jumps")
+-- At the Cursor > Out of Combat: in a fight the tooltip stays in Blizzard's spot
+db.mouseoverOutOfCombat = true
+ui.combat = true; tip.anchorType = nil
+env.GameTooltip_SetDefaultAnchor(tip, world)
+assert(not tip.anchorType, "in a fight: not at the cursor")
+assert(tooltips.Mouseover("world"), "the setting itself still reads on")
+ui.combat = false
+env.GameTooltip_SetDefaultAnchor(tip, world)
+assert(tip.anchorType and tip.anchorType[1] == "ANCHOR_CURSOR_RIGHT", "out of combat: at the cursor again")
+-- the mouse leaves a world unit with the tooltip at the cursor: hidden at once, not
+-- faded out over 1-2 s on the pointer
+local underMouse
+env.C_TooltipInfo = { GetWorldCursor = function() return underMouse end }
+local function worldCursor() tooltips.worldWatch:RunScript("OnEvent", "WORLD_CURSOR_TOOLTIP_UPDATE", 1) end
+assert(tooltips.worldWatch:IsEventRegistered("WORLD_CURSOR_TOOLTIP_UPDATE"))
+tip:Show()
+underMouse = { type = 2 }
+worldCursor()
+assert(tip:IsShown(), "still something under the mouse (or a soft target): the tooltip stays")
+underMouse = nil
+worldCursor()
+assert(not tip:IsShown(), "nothing left under the mouse: hidden at once")
+-- in Blizzard's spot (here: in a fight with Out of Combat) the fade stays Blizzard's
+ui.combat = true
+env.GameTooltip_SetDefaultAnchor(tip, world)
+tip:Show()
+worldCursor()
+assert(tip:IsShown(), "not at the cursor: Blizzard's own fade, untouched")
+tip:Hide()
+ui.combat = false
+db.mouseoverOutOfCombat = nil
 ui.world = false
 db.corner = "BOTTOMRIGHT"
 env.GameTooltip_SetDefaultAnchor(tip, unitFrame)
@@ -161,7 +192,14 @@ tip:Show()
 ui.targetPlayer = true
 callbacks[kinds.Unit](tip)
 assert(env.GameTooltipTextLeft1:GetText():match("^|cff") and env.GameTooltipTextLeft1:GetText():find("Frost", 1, true))
-assert(env.GameTooltipTextLeft2:GetText() == "<Dawnwatch> (Officer)")
+-- (12-16, Malkkav) the guild in guild green, in brackets; the rank after it in grey
+assert(env.GameTooltipTextLeft2:GetText() == "|cff3fff3f<Dawnwatch>|r |cff7f7f7f(Officer)|r", env.GameTooltipTextLeft2:GetText())
+do
+    -- the bare name the client writes gets its brackets; the green follows your guild chat colour
+    env.ChatTypeInfo = { GUILD = { r = 0, g = 1, b = 0 } }
+    assert(tooltips.GuildText("Time Is Money") == "|cff00ff00<Time Is Money>|r")
+    env.ChatTypeInfo = nil
+end
 assert(env.GameTooltipTextLeft3:GetText():find("Human Mage", 1, true))
 assert(env.GameTooltipTextLeft4:GetText() == "" and env.GameTooltipTextLeft5:GetText() == "" and env.GameTooltipTextLeft6:GetText() == "")
 assert(tip.lines[1] == "Target: |cffff4040You|r")
@@ -182,10 +220,41 @@ healthWatch:RunScript("OnUpdate", 0.1)
 r, g = bar:GetStatusBarColor()
 assert(r == 0 and g == 1, "a hidden health value keeps the bar green")
 HP = 0.3
+-- from the unit straight onto an object (no GUID, the tooltip still shown): the room goes too
+env.GameTooltipStatusBar:SetAttribute("guid", nil)
+healthWatch:RunScript("OnUpdate", 0.1)
+assert(not bar:IsShown() and select(2, tip:GetPadding()) == 0, "no empty strip under an object")
+env.GameTooltipStatusBar:SetAttribute("guid", "Player-31")
+healthWatch:RunScript("OnUpdate", 0.1)
+assert(bar:IsShown() and select(2, tip:GetPadding()) == tooltips.INSIDE_PAD and bar:GetPoint() == "BOTTOMLEFT", "back on a unit")
+-- a unit whose identity the game hides: its GUID is secret, never tested nor handed to an API (the health
+-- read asserts a readable GUID); no bar and no room, as for no GUID
+env.GameTooltipStatusBar:SetAttribute("guid", secret)
+healthWatch:RunScript("OnUpdate", 0.1)
+assert(not bar:IsShown() and select(2, tip:GetPadding()) == 0, "a secret GUID: no bar")
+env.GameTooltipStatusBar:SetAttribute("guid", "Player-31")
+healthWatch:RunScript("OnUpdate", 0.1)
+assert(bar:IsShown() and select(2, tip:GetPadding()) == tooltips.INSIDE_PAD, "back on a readable unit")
 db.healthBarPlace = "below"
 tooltips:Refresh()
 healthWatch:RunScript("OnUpdate", 0.1)
 assert(bar:GetPoint() == "TOPLEFT" and select(2, tip:GetPadding()) == 0)
+-- Health Numbers: "cur / max" on a taller bar; no readable unit token, no text
+do
+    local token = "mouseover"
+    env.UnitTokenFromGUID = function() return token end
+    env.UnitHealth, env.UnitHealthMax = function() return 307 end, function() return 385 end
+    assert(not bar.fuiText:IsShown() or bar.fuiText:GetText() == "" or bar.fuiText:GetText() == nil)
+    db.healthBarNumbers = true
+    healthWatch:RunScript("OnUpdate", 0.1)
+    assert(bar.fuiText:IsShown() and bar.fuiText:GetText() == "307 / 385" and bar:GetHeight() == 12)
+    token = secret
+    healthWatch:RunScript("OnUpdate", 0.1)
+    assert(not bar.fuiText:IsShown(), "a hidden unit token shows no numbers")
+    db.healthBarNumbers = false
+    healthWatch:RunScript("OnUpdate", 0.1)
+    assert(not bar.fuiText:IsShown() and bar:GetHeight() == 8)
+end
 db.hideHealthBar = true
 healthWatch:RunScript("OnUpdate", 0.1)
 assert(not bar:IsShown())
@@ -204,14 +273,21 @@ assert(env.GameTooltipTextLeft1:GetText() == "Frost", "a secret child prevents r
 hiddenWidgets.shownWidgetCount = 0
 
 tip.unitName, tip.unitToken, tip.tooltipType, tip.lines = nil, nil, kinds.Item, {}
--- (12-01 audit TT-1) the item post-call adds its lines and leaves the layout to Blizzard's own Show after it
+-- the item post-call adds its lines and leaves the layout to Blizzard's own Show after it
 local shows, show = 0, tip.Show
+-- nor reads its width: that laid a recipe tooltip out early, and it jumped between two widths
+local widthReads, getWidth = 0, tip.GetWidth
 tip.Show = function(self, ...) shows = shows + 1 return show(self, ...) end
 tip:Show()
 shows = 0
+tip.GetWidth = function(self) widthReads = widthReads + 1 return getWidth(self) end
 callbacks[kinds.Item](tip, { id = 128, lines = {} })
 assert(shows == 0, "a post-call never shows the tooltip itself")
-tip.Show = show
+assert(widthReads == 0, "an item post-call never reads the width")
+-- nor does the OnShow hook, nor the spell post-call: the jump went on through those reads
+tip:RunScript("OnShow")
+assert(widthReads == 0, "OnShow never reads the width")
+tip.Show, tip.GetWidth = show, getWidth
 assert(tip.lines[1] == "Item Level 42" and tip.lines[2] == " Item ID 128")
 assert(tip.NineSlice.borderColor[1] == 0.8 * 0.85)
 tip.lines = {}
@@ -219,6 +295,63 @@ callbacks[kinds.Item](tip, { id = secret, lines = { { type = env.Enum.TooltipDat
 assert(#tip.lines == 0, "a native item level line is not duplicated")
 callbacks[kinds.Spell](tip, { id = 168 })
 assert(tip.lines[1] == " Spell ID 168")
+-- another addon's own tooltip (a hidden scanner, as #308's): no added lines, no colours; the item link
+-- tooltip players open still gets them (12-14 research, T1)
+do
+    local scan = env.CreateFrame("GameTooltip", "SomeAddonScanTooltip", env.UIParent)
+    scan.lines, scan.NineSlice = {}, tip.NineSlice
+    local colours = tip.NineSlice.borderColor
+    scan.AddLine = function(self, text) self.lines[#self.lines + 1] = text end
+    scan.AddDoubleLine = scan.AddLine
+    tip.NineSlice.borderColor = nil
+    callbacks[kinds.Item](scan, { id = 128, lines = {} })
+    callbacks[kinds.Spell](scan, { id = 168 })
+    callbacks[kinds.UnitAura](scan, { id = 168 })
+    assert(#scan.lines == 0, "a scanner gets no Item Level / ID lines")
+    assert(tip.NineSlice.borderColor == nil, "nor FlareUI's colours")
+    assert(ns.Tooltips.IsShownTip(tip), "GameTooltip is one players read")
+    if env.ItemRefTooltip then assert(ns.Tooltips.IsShownTip(env.ItemRefTooltip), "and the item link tooltip") end
+    assert(not ns.Tooltips.IsShownTip(scan), "the scanner is not")
+    -- the buff frame's own aura tooltip gets the look too (rudy 12-15)
+    local aura = env.AuraButtonTooltip
+    if not aura.NineSlice then nineSlice(aura) end
+    assert(ns.Tooltips.IsShownTip(aura), "the buff frame's aura tooltip is one players read")
+    callbacks[kinds.UnitAura](aura, { id = 168 })
+    assert(aura.NineSlice.borderColor and aura.NineSlice.centerColor, "FlareUI's colours on it")
+    tip.NineSlice.borderColor = colours
+end
+-- Hold Shift for Details: the IDs and the item level wait for Shift, as the
+-- comparison does, and the open tooltip is built again as Shift goes down or up
+do
+    db.compareShift = true
+    ui.shift = false
+    tip.lines = {}
+    callbacks[kinds.Item](tip, { id = 128, lines = {} })
+    callbacks[kinds.Spell](tip, { id = 168 })
+    assert(#tip.lines == 0, "no IDs or item level without Shift")
+    ui.shift = true
+    callbacks[kinds.Item](tip, { id = 128, lines = {} })
+    assert(tip.lines[1] == "Item Level 42" and tip.lines[2] == " Item ID 128", "Shift held: they show")
+    local refreshed, data = 0, { type = kinds.Item }
+    tip.RefreshData = function() refreshed = refreshed + 1 end
+    tip.GetPrimaryTooltipData = function() return data end
+    tip:Show()
+    tooltips.OnShiftChanged("LSHIFT")
+    assert(refreshed == 1, "Shift rebuilds an open item tooltip")
+    tooltips.OnShiftChanged("LCTRL")
+    data = { type = kinds.Unit }
+    tooltips.OnShiftChanged("RSHIFT")
+    assert(refreshed == 1, "only Shift, and only item, spell and aura tooltips")
+    db.compareShift = false
+    data = { type = kinds.Item }
+    tooltips.OnShiftChanged("LSHIFT")
+    assert(refreshed == 1, "off: nothing to rebuild")
+    ui.shift = false
+    tip.lines = {}
+    callbacks[kinds.Spell](tip, { id = 168 })
+    assert(tip.lines[1] == " Spell ID 168", "off: IDs always show")
+    tip.RefreshData, tip.GetPrimaryTooltipData = nil, nil
+end
 
 db.visibility = { auras = "never", actionBars = "combat", worldObjects = "never", frameUnits = "never", other = "never" }
 callbacks[kinds.UnitAura](tip, { id = 69 })
@@ -281,7 +414,7 @@ tooltips:Refresh()
 db.enabled = false
 tooltips:ShouldLoad()
 assert(compare == "1" and not forced.compare)
--- (12-01, Zombirk) a translation addon's own backdrop tooltip in FlareUI's colours, its border the main one's
+-- a translation addon's own backdrop tooltip in FlareUI's colours, its border the main one's
 local translated = env.CreateFrame("Frame", "TranslationTooltipFrame", env.UIParent, "BackdropTemplate")
 local paint = {}
 function translated:SetBackdropColor(r, g, b, a) paint.bg = { r, g, b, a } end

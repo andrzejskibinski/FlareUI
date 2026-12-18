@@ -1,5 +1,6 @@
 local _, ns = ...
 local S = ns.Settings
+local L = ns.L
 
 --------------------------------------------------
 -- CHAT
@@ -10,8 +11,10 @@ local function Refresh()
 end
 
 S:Module{ key = "ch", group = "interface", order = 10, enabled = "chat.enabled", tabs = { { key = "frame" }, { key = "tweaks" }, { key = "fonts" } },
-    -- its Fading rows sit in Blizzard's chat frame dialog in Edit Mode (Modules/Visibility.lua): found by search
-    editSystems = function() return ns.Visibility and ns.Visibility.EditSystems and ns.Visibility:EditSystems("ch") or {} end,
+    -- its Fading rows sit in Blizzard's chat frame dialog in Edit Mode (Modules/Visibility.lua): found by search.
+    -- The header's Edit button opens plain Edit Mode (no FlareUI frame to select)
+    editMode = function() return nil end,
+    editSystems =function() return ns.Visibility and ns.Visibility.EditSystems and ns.Visibility:EditSystems("ch") or {} end,
     -- another chat addon is loaded: FlareUI's chat stays off and says why
     banner = function()
         local other = ns.Chat and ns.Chat.GetOtherChatAddon and ns.Chat:GetOtherChatAddon()
@@ -58,7 +61,7 @@ S:Row{ key = "ch.headerButtons", kind = "dropdown", section = "ch.frame", apply 
         end
     end,
     resetValue = function() return "social,channels,menu,volume" end }
--- Tab Sets Channel (Haisen): picking a tab that shows one kind of chat makes it the kind you
+-- Tab Sets Channel: picking a tab that shows one kind of chat makes it the kind you
 -- type in (Modules/Chat.lua TAB SETS CHANNEL). Read on each tab pick, so no apply needed.
 
 S:Row{ key = "ch.editBoxOpacity", kind = "range", path = "chat.editBoxOpacity", choices = S:OpacityChoices(), apply = Refresh, section = "ch.editBoxSection" }
@@ -89,16 +92,74 @@ S:Row{ key = "ch.editBoxBorder", kind = "choice", choices = { "none", "thin", "t
     hidden = function() return S:GetPath("chat.editBoxStyle") == "flareui" end }
 S:Row{ key = "ch.editBox", kind = "choice", path = "chat.editBoxPosition",
     choices = { "inside", "below", "above" }, apply = Refresh, section = "ch.editBoxSection" }
--- Notifications: Tab Glow and Whisper Sound, a section of their own below Edit Box
+-- Arrow Keys for History (off): Up / Down alone go through what you sent (Modules/Chat.lua Chat.ApplyArrowHistory)
+S:Row{ key = "ch.arrowHistory", path = "chat.arrowHistory", apply = Refresh, section = "ch.editBoxSection" }
+-- Notifications: Tab Glow and Chat Sounds, a section of their own below Edit Box
 -- Tab Glow: which kinds of lines light an unseen tab; None (or nothing ticked) lights
 -- none. Mute Tab on a tab's right click keeps one tab dark (Modules/Chat.lua TAB GLOW).
 S:Row{ key = "ch.unreadGlow", kind = "dropdown", path = "chat.unreadGlow", apply = Refresh, section = "ch.notifications",
     choices = { "none", { divider = true }, "say", "yell", "party", "raid", "guild", "whisper", "channel" },
     toggles = { exclusive = { "none" }, tokens = { "say", "yell", "party", "raid", "guild", "whisper", "channel" }, empty = "none" } }
--- Whisper Sound (Notifications, under Tab Glow); picking one plays it
-S:Row{ key = "ch.whisperSound", kind = "choice", path = "chat.whisperSound", section = "ch.notifications",
-    choices = { "off", "raidwarning", "alarm", "whisper" }, soundPreview = function(v) S:PlayAlertSound(v) end,
-    apply = function() if ns.Chat and ns.Chat.PlayWhisperSound then ns.Chat.PlayWhisperSound(true) end end }
+-- The one alert sound list, Off first, quiet to loud: Chat Sounds here and the meter's Pull Warning
+-- Sound (Settings/Pages/DamageMeter.lua, loaded after this page). Each plays from ns.ALERT_SOUNDS.
+S.ALERT_SOUND_BASE = { "off", "whisper", "ping", "toast", "invite", "readycheck", "bosswhisper", "alarm", "raidwarning" }
+-- the game's sounds above, then under a line the ones other addons share through LibSharedMedia (ns.SharedSounds)
+function S.SoundChoices(base)
+    return function()
+        local list = {}
+        for _, v in ipairs(base) do list[#list + 1] = v end
+        local shared = ns.SharedSounds and ns.SharedSounds() or {}
+        if #shared > 0 then list[#list + 1] = { divider = true } end
+        for _, name in ipairs(shared) do list[#list + 1] = { (ns.LSM_PREFIX or "lsm:") .. name, name } end
+        return list
+    end
+end
+S.ALERT_SOUND_CHOICES = S.SoundChoices(S.ALERT_SOUND_BASE)
+-- Chat Sounds (Notifications, under Tab Glow): a submenu per kind of message, one pick from the list above in each;
+-- picking one plays it. The box names the kinds with a sound. The row's value is all three in one string,
+-- "whisper=whisper;guild=off;leader=off" (what Reset compares and writes back)
+local SOUND_SLOTS = { { key = "whisper", path = "chat.whisperSound", text = L["Whispers"], default = "whisper" },
+    { key = "guild", path = "chat.guildSound", text = L["Guild"], default = "off" },
+    { key = "leader", path = "chat.raidLeaderSound", text = L["Raid Leader"], default = "off" } }
+local function SoundPick(slot) return S:GetPath(slot.path) or slot.default end
+local function EncodeSounds(pick)
+    local parts = {}
+    for i, slot in ipairs(SOUND_SLOTS) do parts[i] = slot.key .. "=" .. pick(slot) end
+    return table.concat(parts, ";")
+end
+S:Row{ key = "ch.sounds", kind = "dropdown", section = "ch.notifications",
+    choices = S.ALERT_SOUND_CHOICES, slots = SOUND_SLOTS, slotRadio = true,
+    slotTicked = function(key, value)
+        for _, slot in ipairs(SOUND_SLOTS) do
+            if slot.key == key then return SoundPick(slot) == value end
+        end
+    end,
+    slotToggle = function(key, value)
+        return EncodeSounds(function(slot) return slot.key == key and value or SoundPick(slot) end)
+    end,
+    boxText = function()
+        local on = {}
+        for _, slot in ipairs(SOUND_SLOTS) do
+            if SoundPick(slot) ~= "off" then on[#on + 1] = slot.text end
+        end
+        return #on > 0 and table.concat(on, ", ") or L["Off"]
+    end,
+    soundPreview = function(v) S:PlayAlertSound(v) end,
+    get = function() return EncodeSounds(SoundPick) end,
+    set = function(value)
+        local changed
+        for _, slot in ipairs(SOUND_SLOTS) do
+            local pick = tostring(value or ""):match(slot.key .. "=(%a+)")
+            if pick and pick ~= SoundPick(slot) then
+                S:SetPath(slot.path, pick)
+                changed = pick
+            end
+        end
+        if not (changed and ns.Chat) then return end
+        if ns.Chat.ApplyWhisperMute then ns.Chat.ApplyWhisperMute() end
+        S:PlayAlertSound(changed)
+    end,
+    resetValue = function() return EncodeSounds(function(slot) return slot.default end) end }
 
 -- in pairs: copying and history, what's hidden, the lines (Copy Chat Links and Link Tooltips on
 -- Mouseover are always on)

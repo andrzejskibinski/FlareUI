@@ -27,7 +27,33 @@ local registered = {}
 local applied = setmetatable({}, { __mode = "k" })
 local pending
 
-local function Assignments()
+-- frame groups that can override the shared bindings with their own (the Party and Raid tabs)
+local SCOPES = { party = true, raid = true }
+
+local function FillButtons(assignments)
+    for _, button in ipairs(MOUSE_BUTTONS) do
+        if type(assignments[button]) ~= "table" then assignments[button] = {} end
+    end
+    return assignments
+end
+
+-- a scope's own bindings, { override = bool, ["1"] = { modifier = selection }, ... }, per character
+local function ScopeTable(scope)
+    local character = ns.CharDB()
+    local scopes = character.clickCastingScopes
+    if type(scopes) ~= "table" then
+        scopes = {}
+        character.clickCastingScopes = scopes
+    end
+    if type(scopes[scope]) ~= "table" then scopes[scope] = {} end
+    return FillButtons(scopes[scope])
+end
+
+local function Assignments(scope)
+    if scope and SCOPES[scope] then
+        local own = ScopeTable(scope)
+        if own.override == true then return own end
+    end
     local character = ns.CharDB()
     local assignments = character.clickCasting
     if type(assignments) ~= "table" then
@@ -190,7 +216,7 @@ local function ResurrectionMacro(button, modifier, selection)
 end
 
 local function ApplyFrame(frame)
-    local assignments = Assignments()
+    local assignments = Assignments(registered[frame])
     local enabled = IsEnabled()
     local owned = applied[frame]
     for _, button in ipairs(MOUSE_BUTTONS) do
@@ -226,11 +252,37 @@ function ClickCasting.DefaultAction(button, modifier)
     return ACTION_BY_VALUE[ACTION_PREFIX .. DEFAULT_CLICKS[button]]
 end
 
-function ClickCasting.GetSpell(button, modifier)
-    return Assignments()[button][modifier]
+-- scope ("party", "raid" or nil): the bindings that group's frames use (the shared ones unless overridden)
+function ClickCasting.GetSpell(button, modifier, scope)
+    return Assignments(scope)[button][modifier]
 end
 
-function ClickCasting.SetSpell(button, modifier, selection)
+function ClickCasting.IsOverridden(scope)
+    return SCOPES[scope] ~= nil and ScopeTable(scope).override == true
+end
+
+-- turning an override on starts it from the shared bindings, unless it already has its own
+function ClickCasting.SetOverridden(scope, on)
+    if not SCOPES[scope] then error("Unknown click-casting scope: " .. tostring(scope), 2) end
+    local own = ScopeTable(scope)
+    if on and own.override ~= true then
+        local empty = true
+        for _, button in ipairs(MOUSE_BUTTONS) do
+            if next(own[button]) then empty = false end
+        end
+        if empty then
+            local shared = Assignments()
+            for _, button in ipairs(MOUSE_BUTTONS) do
+                for modifier, selection in pairs(shared[button]) do own[button][modifier] = selection end
+            end
+        end
+    end
+    own.override = on == true or nil
+    ClickCasting.Apply()
+end
+
+-- (scope: writes that group's own bindings, which count only while its override is on)
+function ClickCasting.SetSpell(button, modifier, selection, scope)
     if button ~= "1" and button ~= "2" and button ~= "3" then
         error("Unknown click-casting mouse button: " .. tostring(button), 2)
     end
@@ -252,7 +304,11 @@ function ClickCasting.SetSpell(button, modifier, selection)
         error("Invalid click-casting spell selection: " .. tostring(selection), 2)
     end
 
-    Assignments()[button][modifier] = selection
+    if scope ~= nil and not SCOPES[scope] then
+        error("Unknown click-casting scope: " .. tostring(scope), 2)
+    end
+    local target = scope and ScopeTable(scope) or Assignments()
+    target[button][modifier] = selection
     ClickCasting.Apply()
 end
 
@@ -324,10 +380,11 @@ end
 
 -- Tooltips > Show Click Casting: what each mouse button does with one modifier held, Left, Right,
 -- then Middle ({ button, name, texture }); nothing while the module is off
-function ClickCasting.Bindings(modifier)
+-- (scope: the hovered frame's group, ClickCasting.ScopeOf)
+function ClickCasting.Bindings(modifier, scope)
     local list = {}
     if not IsEnabled() then return list end
-    local assignments = Assignments()
+    local assignments = Assignments(scope)
     for _, button in ipairs(MOUSE_BUTTONS) do
         local selection = assignments[button][modifier]
         local action = type(selection) == "string" and ACTION_BY_VALUE[selection]
@@ -355,12 +412,19 @@ end
 
 -- a unit frame whose clicks cast (the owner of a unit tooltip, for Tooltips.lua)
 function ClickCasting.IsRegistered(frame)
-    return registered[frame] == true
+    return registered[frame] ~= nil
 end
 
-function ClickCasting.RegisterFrame(frame)
+-- a registered frame's group: "party", "raid", or nil for the shared bindings
+function ClickCasting.ScopeOf(frame)
+    local scope = registered[frame]
+    if scope ~= true then return scope end
+end
+
+-- scope: "party" or "raid" for frames whose group can override the shared bindings
+function ClickCasting.RegisterFrame(frame, scope)
     assert(frame and type(frame.SetAttribute) == "function", "Click casting requires a secure unit button")
-    registered[frame] = true
+    registered[frame] = SCOPES[scope] and scope or true
     if InCombatLockdown() then
         pending = true
     else

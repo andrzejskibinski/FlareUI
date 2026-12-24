@@ -99,12 +99,12 @@ local function hover(owner, modifiers)
     return tip.lines
 end
 
-do -- Shift held: each button's Shift binding, in Left, Right, Middle order
+do -- Shift held: each button's Shift binding, in Left, Middle, Right order
     local lines = hover(partyFrame, { shift = true })
     assert(#lines == 3, "one line per bound button")
     assert(lines[1] == "Shift + Left Click | |T135907:0|t Flash Heal")
-    assert(lines[2] == "Shift + Right Click | |T135907:0|t Renew (Rank 3)")
-    assert(lines[3]:find("^Shift %+ Middle Click | |T.-|t Set Focus$"))
+    assert(lines[2]:find("^Shift %+ Middle Click | |T.-|t Set Focus$"))
+    assert(lines[3] == "Shift + Right Click | |T135907:0|t Renew (Rank 3)")
 end
 
 do -- a highest-rank binding shows the spell's name

@@ -399,3 +399,16 @@ for _, c in ipairs(cases) do
 end
 if failed > 0 then error(failed .. " click-casting editor case(s) failed", 0) end
 print("PASS: click-casting editor (" .. #cases .. " cases)")
+
+do -- the Party tab is locked to the shared bindings until its switch is on
+    local t = NewEditor()
+    t.cc.SetSpell("1", "shift", 103)
+    t.ns.SettingsPanel:Open("cc", "party")
+    local party = assert(t.ui:find(function(widget) return widget.scope == "party" and widget:IsShown() end),
+        "the Party tab builds its own editor")
+    assert(party.shield:IsShown() and not party.overrideSwitch:GetChecked(), "locked while the override is off")
+    party.overrideSwitch:SetChecked(true)
+    party.overrideSwitch:RunScript("OnClick")
+    assert(t.cc.IsOverridden("party") and not party.shield:IsShown(), "the switch unlocks the editor")
+    assert(t.cc.GetSpell("1", "shift", "party") == 103, "it starts from the shared bindings")
+end

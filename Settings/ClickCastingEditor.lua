@@ -50,8 +50,9 @@ end
 
 local function SelectedLabel() return BindingLabel(selectedButton, selectedModifier) end
 
-local function AssignedValue(button, modifier)
-    local value = ns.ClickCasting.GetSpell(button, modifier)
+-- (scope: the tab's frame group, "party" or "raid"; nil for the shared bindings)
+local function AssignedValue(button, modifier, scope)
+    local value = ns.ClickCasting.GetSpell(button, modifier, scope)
     if value == 0 then return nil end
     return value
 end
@@ -189,12 +190,12 @@ local function RankLabel(group, choice)
 end
 
 -- the other slots each spell is bound to (the selected slot is left out)
-local function UsedElsewhere(choices)
+local function UsedElsewhere(choices, scope)
     local used = {}
     for _, modifier in ipairs(modifiers) do
         for _, mouse in ipairs(mouseButtons) do
             if not (mouse.button == selectedButton and modifier.modifier == selectedModifier) then
-                local choice = FindChoice(choices, AssignedValue(mouse.button, modifier.modifier))
+                local choice = FindChoice(choices, AssignedValue(mouse.button, modifier.modifier, scope))
                 if choice then
                     used[choice.name] = used[choice.name] or {}
                     table.insert(used[choice.name], ButtonLabel(modifier, mouse))
@@ -250,7 +251,7 @@ local function FinishDrag(host)
     for _, cell in ipairs(host.bindingCells) do
         if cell:IsShown() and cell:IsMouseOver() then
             selectedButton, selectedModifier = cell.binding.button, cell.binding.modifier
-            ns.ClickCasting.SetSpell(selectedButton, selectedModifier, choice.value)
+            ns.ClickCasting.SetSpell(selectedButton, selectedModifier, choice.value, host.scope)
             RefreshEditor(host)
             return
         end
@@ -264,7 +265,7 @@ local function DropCursorSpell(host, cell)
     if not choice then return end
     ClearCursor()
     selectedButton, selectedModifier = cell.binding.button, cell.binding.modifier
-    ns.ClickCasting.SetSpell(selectedButton, selectedModifier, choice.value)
+    ns.ClickCasting.SetSpell(selectedButton, selectedModifier, choice.value, host.scope)
     RefreshEditor(host)
 end
 
@@ -358,7 +359,7 @@ local function CreateSpellButton(host)
             or group.defaultChoice
         if not choice then return end
         ns.ButtonSound()
-        ns.ClickCasting.SetSpell(selectedButton, selectedModifier, choice.value)
+        ns.ClickCasting.SetSpell(selectedButton, selectedModifier, choice.value, host.scope)
         RefreshEditor(host)
     end)
     button:SetScript("OnDragStart", function(self)
@@ -388,7 +389,7 @@ local function CreateRankButton(host)
         host.selectedSpellName = group.name
         host.rankSelections[group.name] = choice.value
         ns.ButtonSound()
-        ns.ClickCasting.SetSpell(selectedButton, selectedModifier, choice.value)
+        ns.ClickCasting.SetSpell(selectedButton, selectedModifier, choice.value, host.scope)
         RefreshEditor(host)
     end)
     button:SetScript("OnDragStart", function(self)
@@ -402,7 +403,7 @@ end
 local function LayoutStrip(host, choices, width)
     local strip = host.selectedStrip
     strip:SetWidth(width)
-    local value = AssignedValue(selectedButton, selectedModifier)
+    local value = AssignedValue(selectedButton, selectedModifier, host.scope)
     local choice = FindChoice(choices, value)
     local group = host.groupByName[host.selectedSpellName]
 
@@ -486,7 +487,7 @@ local function LayoutChoices(host, groups, choices)
     host.spellHeading:SetText(Text("chooseSpellFor"):format("|cffffffff" .. SelectedLabel() .. "|r"))
     Panel.FitText(host.spellHeading, width - host.noneButton:GetWidth() - 36, 1)
 
-    local used = UsedElsewhere(choices)
+    local used = UsedElsewhere(choices, host.scope)
     host.usedBy = used
     local labelled = false
     for _, group in ipairs(groups) do
@@ -678,7 +679,7 @@ local function InfoContent(host, state)
     if not state then return end
     local choices = host.choices or {}
     if state.kind == "cell" then
-        local value = AssignedValue(state.button, state.modifier)
+        local value = AssignedValue(state.button, state.modifier, host.scope)
         local desc = Text("infoCellHint")
         local default = ns.ClickCasting.DefaultAction(state.button, state.modifier)
         -- replaced: what is lost and how to get it back, first, with the slot's warning icon, in
@@ -700,12 +701,14 @@ local function InfoContent(host, state)
         return Text("noneUnbind"), nil, Text("infoNoneDesc")
     elseif state.kind == "reset" then
         return Text("resetAll"), nil, Text("infoResetDesc")
+    elseif state.kind == "override" then
+        return Text(host.scope == "party" and "overrideParty" or "overrideRaid"), nil, Text("infoOverrideDesc")
     end
 
     local group = host.groupByName and host.groupByName[state.name]
     if not group then return end
     local choice = state.kind == "rank" and FindChoice(group.choices, state.value) or nil
-    local current = FindChoice(choices, AssignedValue(selectedButton, selectedModifier))
+    local current = FindChoice(choices, AssignedValue(selectedButton, selectedModifier, host.scope))
     local title, meta = group.name, nil
     if choice then
         title = title .. " - " .. RankLabel(group, choice)
@@ -770,7 +773,7 @@ RefreshEditor = function(host, infoPanel)
     host.groupByName = {}
     for _, group in ipairs(groups) do host.groupByName[group.name] = group end
 
-    local selected = AssignedValue(selectedButton, selectedModifier)
+    local selected = AssignedValue(selectedButton, selectedModifier, host.scope)
     local selectedChoice = FindChoice(choices, selected)
     local bindingKey = selectedButton .. ":" .. selectedModifier
     if host.lastBindingKey ~= bindingKey or host.lastAssignmentValue ~= selected then
@@ -783,11 +786,19 @@ RefreshEditor = function(host, infoPanel)
 
     for _, cell in ipairs(host.bindingCells) do
         local binding = cell.binding
-        local value = AssignedValue(binding.button, binding.modifier)
+        local value = AssignedValue(binding.button, binding.modifier, host.scope)
         SetCell(cell, FindChoice(choices, value), value,
             binding.button == selectedButton and binding.modifier == selectedModifier)
     end
     LayoutChoices(host, groups, choices)
+    -- a Party or Raid tab without its override shows the shared bindings, greyed and locked
+    if host.overrideSwitch then
+        local own = ns.ClickCasting.IsOverridden(host.scope)
+        host.overrideSwitch:SetChecked(own)
+        host.shield:SetShown(not own)
+        host.sharedNote:SetShown(not own)
+        host.resetAll:SetShown(own)
+    end
     ShowInfo(host, host.hoverState)
 end
 
@@ -803,7 +814,8 @@ local function InfoText(info, font, r, g, b)
 end
 
 local function BuildInfoPanel(info)
-    if not info then return end
+    -- (the Party and Raid tabs share the right column with Settings: built once)
+    if not info or info.title then return end
 
     local pad = LAYOUT.infoPad
 
@@ -895,7 +907,7 @@ local function BuildCell(host, grid, mouse, modifier)
     cell:SetScript("OnClick", function(self, mouseButton)
         ns.ButtonSound()
         if mouseButton == "RightButton" then
-            ns.ClickCasting.SetSpell(self.binding.button, self.binding.modifier, 0)
+            ns.ClickCasting.SetSpell(self.binding.button, self.binding.modifier, 0, host.scope)
         else
             SelectBinding(self.binding.button, self.binding.modifier)
         end
@@ -915,7 +927,8 @@ local function BuildCell(host, grid, mouse, modifier)
     return cell
 end
 
-local function BuildEditor(host, infoPanel)
+local function BuildEditor(host, infoPanel, scope)
+    host.scope = scope
     host.rankSelections = {}
     host.spellButtons = {}
     host.rankButtons = {}
@@ -936,6 +949,22 @@ local function BuildEditor(host, infoPanel)
     local heading = assignmentPanel:CreateFontString(nil, "OVERLAY", "GameFontNormal")
     heading:SetPoint("TOPLEFT", assignmentPanel, "TOPLEFT", 12, -14)
     heading:SetText(Text("assignmentHeading"))
+    if host.scope then
+        -- Party / Raid: the switch that gives these frames their own bindings, beside the heading
+        local switch = Panel.Switch(assignmentPanel)
+        switch:SetPoint("LEFT", heading, "RIGHT", 16, 0)
+        switch.Label = assignmentPanel:CreateFontString(nil, "OVERLAY", "GameFontHighlight")
+        switch.Label:SetPoint("LEFT", switch, "RIGHT", 2, 0)
+        switch.Label:SetText(Text(host.scope == "party" and "overrideParty" or "overrideRaid"))
+        switch:SetScript("OnClick", function(self)
+            ns.ButtonSound()
+            ns.ClickCasting.SetOverridden(host.scope, self:GetChecked() and true or false)
+            RefreshEditor(host)
+        end)
+        switch:SetScript("OnEnter", function() ShowInfo(host, { kind = "override" }) end)
+        switch:SetScript("OnLeave", function() ShowInfo(host, nil) end)
+        host.overrideSwitch = switch
+    end
 
 
     local reset = Panel.Plate(assignmentPanel, "GameFontHighlightSmall")
@@ -947,7 +976,7 @@ local function BuildEditor(host, infoPanel)
         ns.ButtonSound()
         for _, mouse in ipairs(mouseButtons) do
             for _, modifier in ipairs(modifiers) do
-                ns.ClickCasting.SetSpell(mouse.button, modifier.modifier, 0)
+                ns.ClickCasting.SetSpell(mouse.button, modifier.modifier, 0, host.scope)
             end
         end
         RefreshEditor(host)
@@ -955,6 +984,13 @@ local function BuildEditor(host, infoPanel)
     reset:HookScript("OnEnter", function() ShowInfo(host, { kind = "reset" }) end)
     reset:HookScript("OnLeave", function() ShowInfo(host, nil) end)
     host.resetAll = reset
+    if host.scope then
+        -- (in Reset's place while the override is off)
+        local note = assignmentPanel:CreateFontString(nil, "OVERLAY", "GameFontDisable")
+        note:SetPoint("RIGHT", reset, "RIGHT", 0, 0)
+        note:SetText(Text("sharedNote"))
+        host.sharedNote = note
+    end
 
     local grid = CreateFrame("Frame", nil, assignmentPanel)
     grid:SetSize(1, 1)
@@ -1013,7 +1049,7 @@ local function BuildEditor(host, infoPanel)
     noneButton:SetScript("OnClick", function()
         host.selectedSpellName = nil
         ns.ButtonSound()
-        ns.ClickCasting.SetSpell(selectedButton, selectedModifier, 0)
+        ns.ClickCasting.SetSpell(selectedButton, selectedModifier, 0, host.scope)
         RefreshEditor(host)
     end)
     noneButton:HookScript("OnEnter", function() ShowInfo(host, { kind = "none" }) end)
@@ -1048,6 +1084,21 @@ local function BuildEditor(host, infoPanel)
     strip.Sub:SetJustifyH("LEFT")
     strip.Sub:SetWordWrap(false)
     strip.Sub:SetTextColor(0.65, 0.62, 0.55)
+
+    if host.scope then
+        -- over everything but the heading row while the override is off: no edits to the shared set here
+        local shield = CreateFrame("Frame", nil, host)
+        shield:SetPoint("TOPLEFT", host, "TOPLEFT", 0, -LAYOUT.gridTop + 4)
+        shield:SetPoint("BOTTOMRIGHT", host, "BOTTOMRIGHT", 0, 0)
+        shield:SetFrameLevel(host:GetFrameLevel() + 50)
+        shield:EnableMouse(true)
+        shield.Dim = shield:CreateTexture(nil, "BACKGROUND")
+        shield.Dim:SetAllPoints()
+        shield.Dim:SetColorTexture(0, 0, 0, 0.55)
+        shield:SetScript("OnEnter", function() ShowInfo(host, { kind = "override" }) end)
+        shield:SetScript("OnLeave", function() ShowInfo(host, nil) end)
+        host.shield = shield
+    end
 
     host:SetScript("OnSizeChanged", function() LayoutEditor(host) end)
     LayoutEditor(host)

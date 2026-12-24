@@ -623,6 +623,7 @@ end
 local CLICK_CAST = {
     modifiers = { shift = "Shift", ctrl = "Control", alt = "Alt" },
     buttons = { ["1"] = "Left", ["2"] = "Right", ["3"] = "Middle" },
+    order = { "1", "3", "2" },
 }
 function CLICK_CAST.Held()
     local shift, ctrl, alt = IsShiftKeyDown(), IsControlKeyDown(), IsAltKeyDown()
@@ -633,11 +634,16 @@ end
 -- (label, text) per binding, for the tooltip and its sample: "Shift + Left Click", icon and name
 function CLICK_CAST.Lines(modifier, bindings)
     local lines = {}
-    for _, binding in ipairs(bindings) do
-        local mouse = CLICK_CAST.buttons[binding.button] .. " Click"
-        local label = modifier == "none" and L[mouse] or L[CLICK_CAST.modifiers[modifier] .. " + " .. mouse]
-        local icon = binding.texture and ("|T" .. binding.texture .. ":0|t ") or ""
-        lines[#lines + 1] = { label, icon .. binding.name }
+    -- Left, Middle, Right: the middle button sits between the other two
+    for _, button in ipairs(CLICK_CAST.order) do
+        for _, binding in ipairs(bindings) do
+            if binding.button == button then
+                local mouse = CLICK_CAST.buttons[binding.button] .. " Click"
+                local label = modifier == "none" and L[mouse] or L[CLICK_CAST.modifiers[modifier] .. " + " .. mouse]
+                local icon = binding.texture and ("|T" .. binding.texture .. ":0|t ") or ""
+                lines[#lines + 1] = { label, icon .. binding.name }
+            end
+        end
     end
     return lines
 end
@@ -659,7 +665,7 @@ local function AddClickCastLines(tip)
         if not (canaccessvalue(dead) and dead) then return end
         modifier = "none"
     end
-    local bindings = ns.ClickCasting.Bindings(modifier)
+    local bindings = ns.ClickCasting.Bindings(modifier, ns.ClickCasting.ScopeOf(tip:GetOwner()))
     if modifier == "none" then
         local res = {}
         for _, binding in ipairs(bindings) do if binding.resurrect then res[#res + 1] = binding end end

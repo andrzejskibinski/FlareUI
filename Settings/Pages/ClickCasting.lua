@@ -40,6 +40,24 @@ S:Module{
             custom = function(host, previewHost) ns.ClickCastingEditor.Build(host, previewHost) end,
             refresh = function(host, previewHost) ns.ClickCastingEditor.Refresh(host, previewHost) end,
         },
+        -- the same editor for one frame group, with a switch to give it bindings of its own
+        {
+            key = "party",
+            wide = true,
+            preview = true,
+            previewFooter = 78,
+            custom = function(host, previewHost) ns.ClickCastingEditor.Build(host, previewHost, "party") end,
+            refresh = function(host, previewHost) ns.ClickCastingEditor.Refresh(host, previewHost) end,
+        },
+        -- the same editor for one frame group, with a switch to give it bindings of its own
+        {
+            key = "raid",
+            wide = true,
+            preview = true,
+            previewFooter = 78,
+            custom = function(host, previewHost) ns.ClickCastingEditor.Build(host, previewHost, "raid") end,
+            refresh = function(host, previewHost) ns.ClickCastingEditor.Refresh(host, previewHost) end,
+        },
         { key = "resurrection", idle = ResInfo },
     },
 }

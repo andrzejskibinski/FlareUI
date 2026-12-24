@@ -352,3 +352,58 @@ do -- a Highest Rank spell after the resurrection clause names its rank
     assert(frame.attributes["shift-macrotext1"]
         == "/cast [@mouseover,dead,help,nocombat] Resurrection(Rank 2); [@mouseover] Renew(Rank 2)")
 end
+
+local function scopedFrame(ns, scope)
+    local frame = { attributes = {} }
+    function frame:SetAttribute(key, value) self.attributes[key] = value end
+    ns.ClickCasting.RegisterFrame(frame, scope)
+    return frame
+end
+
+do -- party frames use the shared bindings until their override is on
+    local _, ns = makeAddon()
+    local party, other = scopedFrame(ns, "party"), scopedFrame(ns, nil)
+    ns.ClickCasting.SetSpell("1", "shift", 104)
+    ns.ClickCasting.SetSpell("1", "shift", 101, "party")
+    assert(party.attributes["shift-spell1"] == 104, "an override that is off changes nothing")
+    assert(ns.ClickCasting.GetSpell("1", "shift", "party") == 104, "the Party tab shows the shared binding while off")
+end
+
+do -- turning an override on starts from the shared bindings, then edits only that group
+    local _, ns = makeAddon()
+    local party, raid, other = scopedFrame(ns, "party"), scopedFrame(ns, "raid"), scopedFrame(ns, nil)
+    ns.ClickCasting.SetSpell("1", "shift", 104)
+    ns.ClickCasting.SetOverridden("party", true)
+    assert(ns.ClickCasting.IsOverridden("party") and not ns.ClickCasting.IsOverridden("raid"))
+    assert(party.attributes["shift-spell1"] == 104, "the override starts as a copy of the shared bindings")
+    ns.ClickCasting.SetSpell("1", "shift", 101, "party")
+    assert(party.attributes["shift-spell1"] == "Renew(Rank 2)", "party frames cast their own binding")
+    assert(raid.attributes["shift-spell1"] == 104 and other.attributes["shift-spell1"] == 104,
+        "raid and other frames keep the shared binding")
+    ns.ClickCasting.SetSpell("1", "shift", 0, "party")
+    assert(party.attributes["shift-type1"] == nil and other.attributes["shift-spell1"] == 104,
+        "clearing a party slot leaves the shared slot alone")
+end
+
+do -- turning an override off returns to the shared bindings and keeps its own for next time
+    local _, ns = makeAddon()
+    local raid = scopedFrame(ns, "raid")
+    ns.ClickCasting.SetSpell("2", "alt", 104)
+    ns.ClickCasting.SetOverridden("raid", true)
+    ns.ClickCasting.SetSpell("2", "alt", 101, "raid")
+    ns.ClickCasting.SetOverridden("raid", false)
+    assert(raid.attributes["alt-spell2"] == 104, "off: the shared binding again")
+    ns.ClickCasting.SetOverridden("raid", true)
+    assert(raid.attributes["alt-spell2"] == "Renew(Rank 2)", "on again: its own bindings come back")
+end
+
+do -- the tooltip lines follow the hovered frame's group
+    local _, ns = makeAddon()
+    local party = scopedFrame(ns, "party")
+    ns.ClickCasting.SetSpell("1", "shift", 104)
+    ns.ClickCasting.SetOverridden("party", true)
+    ns.ClickCasting.SetSpell("1", "shift", 101, "party")
+    assert(ns.ClickCasting.ScopeOf(party) == "party")
+    assert(ns.ClickCasting.Bindings("shift", "party")[1].name == "Renew (Rank 2)")
+    assert(ns.ClickCasting.Bindings("shift")[1].name == "Flash Heal")
+end
